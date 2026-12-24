@@ -1,0 +1,76 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    --canvas: #080D1A;
+    --surface: #0E1629;
+    --surface-hover: #141F38;
+    --border-subtle: rgba(148, 163, 184, 0.14);
+  }
+
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--canvas);
+    color: #F1F5F9;
+  }
+
+  .font-mono,
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Custom subtle scrollbars for dark executive UI */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: #080D1A;
+}
+::-webkit-scrollbar-thumb {
+  background: #1E293B;
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #334155;
+}
+
+/* Crisp 1-page print styling for the CFO Decision Memo */
+@media print {
+  body {
+    background: #FFFFFF !important;
+    color: #0F172A !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .print-memo {
+    background: #FFFFFF !important;
+    color: #0F172A !important;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    max-width: 100% !important;
+  }
+  .print-memo * {
+    color: #0F172A !important;
+    border-color: #CBD5E1 !important;
+  }
+  .print-memo .print-surface {
+    background: #F8FAFC !important;
+  }
+  .print-memo .print-accent {
+    color: #1D4ED8 !important;
+  }
+  .print-memo .print-neg {
+    color: #BE123C !important;
+  }
+  .print-memo .print-pos {
+    color: #047857 !important;
+  }
+}

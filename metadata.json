@@ -1,0 +1,6 @@
+{
+  "name": "Zippto Night Owl Analytics",
+  "description": "Executive profitability, unit economics, A/B experiment evaluation, and forecasting analytics for Zippto's midnight-to-4 AM delivery service.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
