@@ -33,12 +33,12 @@ All 9 pages run client-side from precomputed `src/data/zipptoAnalytics.json` wit
 
 | Page | Filters Applied? | Scope Explanation |
 | --- | --- | --- |
-| **Executive Overview** | Yes | City, period/week, hour band & experiment group filters dynamically slice KPIs, charts & trends |
-| **Unit Economics** | Yes | Filtered CM waterfall, hourly economics, store-level table & refund-adjusted CM toggle |
+| **Executive Overview** | Yes (All 4) | City, period/week, hour band & experiment group filters dynamically slice KPIs, charts & trends |
+| **Unit Economics** | Yes (All 4) | Filtered CM waterfall, hourly economics, store-level table & refund-adjusted CM toggle |
+| **Experiment Results** | Yes (City, Week, Group) | Default shows full ITT readout; city shows exact precomputed ITT CI/p-value + weekly series; week slices `novelty_weekly`; single-arm shows descriptive metrics only (explaining why lift/CI require both arms) |
+| **Customer Behaviour** | Yes (City, Period) | Updates customer-base KPIs and weekly orders/customer chart; highlights selected cohort week; keeps repeat rate & cohorts on the official 42,000-customer baseline with an explicit explanation |
+| **Demand Forecast** | Yes (City, Week/Date Range) | Dynamically refits OLS trend + day-of-week model, 80%/95% PIs & holdout backtest on the selected city's historical night orders (`daily_cube`), with honest caveats for `< 14`-day windows |
 | **Ask the Data (Rules)** | Partial | Deterministic rule-based assistant (no LLM/API key); ad-hoc slice queries use active filters while curated answers print their own explicit scope |
-| **Experiment Results** | No (Full dataset) | Fixed ITT readout across all `42,000` assigned users |
-| **Customer Behaviour** | No (Full dataset) | Fixed cohort & pre/post comparison across all `42,000` customers |
-| **Demand Forecast** | No (Full dataset) | Fixed 56-day post-launch time series & W17–W20 forecast |
 | **12 Questions & SQL** | No (Full dataset) | Official answers and SQLite SQL matching `sql/06_all_12_answers.sql` |
 | **Data Quality Audit** | No (Full dataset) | Complete raw-to-clean row lineage across all `340,249` raw rows |
 | **CFO Memo & Reports** | No (Full dataset) | 1-page CFO memo, AI verification log, Markdown/SQL exports & Final PDF download |
