@@ -287,6 +287,14 @@ export interface ZipptoAnalytics {
       p_value: number;
       cm_diff_per_user: number;
     }>;
+    bootstrap_check?: {
+      metric: string;
+      method: string;
+      ci_low: number;
+      ci_high: number;
+      n_boot: number;
+      seed: number;
+    };
   };
   customers: {
     night_buyers: number;

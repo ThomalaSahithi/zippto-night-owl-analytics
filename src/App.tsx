@@ -118,7 +118,7 @@ export default function App() {
           {!showFilterBar && (
             <div className="text-xs text-slate-500 flex flex-wrap items-center justify-between gap-2 no-print">
               <span>
-                Official full-dataset view · All 4 cities · 340,249 raw → 316,981 delivered (173,726 since launch)
+                Official full-dataset view · All 4 cities · {data.meta.raw_rows.toLocaleString('en-IN')} raw → {data.meta.delivered_all_16w.toLocaleString('en-IN')} delivered ({data.meta.delivered_since_launch.toLocaleString('en-IN')} since launch)
               </span>
               <span className="font-mono text-slate-400">Active filter context: {describeFilters(filters)}</span>
             </div>

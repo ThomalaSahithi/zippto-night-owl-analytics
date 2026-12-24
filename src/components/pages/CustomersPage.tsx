@@ -27,6 +27,9 @@ function heatBg(pct: number): string {
 
 export function CustomersPage({ data }: CustomersPageProps) {
   const { night_buyers, night_repeat_buyers, night_repeat_rate_pct, freq_buckets, cohort_matrix, segments, did_day_orders } = data.customers;
+  const totalUsers = data.meta.assigned_users_total;
+  const nightBuyerSharePct = totalUsers > 0 ? (night_buyers / totalUsers) * 100 : 0;
+  const expDay = data.experiment.metrics.find((m) => m.key === 'day_orders_per_user');
 
   const segCompareChart = segments.slice(0, 2).map((s) => ({
     segment: s.segment.startsWith('Night') ? 'Night Users (1+ night)' : 'Day-Only Users',
@@ -49,7 +52,7 @@ export function CustomersPage({ data }: CustomersPageProps) {
         <KpiCard
           label="Unique Night Buyers"
           value={formatNum(night_buyers)}
-          subtext={`21.35% of 42,000 customer base`}
+          subtext={`${nightBuyerSharePct.toFixed(2)}% of ${formatNum(totalUsers)} customer base`}
           tone="accent"
         />
         <KpiCard
@@ -76,7 +79,7 @@ export function CustomersPage({ data }: CustomersPageProps) {
         <div className="xl:col-span-5 bg-[#0E1629] border border-slate-800/80 rounded-xl p-5">
           <div className="mb-4">
             <h3 className="text-sm font-semibold text-white">Night Order Frequency Distribution</h3>
-            <p className="text-xs text-slate-400">8-week order count among 8,968 customers who tried Night Owl</p>
+            <p className="text-xs text-slate-400">8-week order count among {formatNum(night_buyers)} customers who tried Night Owl</p>
           </div>
           <div className="h-[265px] w-full">
             <ResponsiveContainer width="100%" height="100%">
@@ -119,7 +122,7 @@ export function CustomersPage({ data }: CustomersPageProps) {
             </ResponsiveContainer>
           </div>
           <p className="text-[11px] text-slate-400 mt-2 leading-relaxed">
-            Diff-in-diff daytime change (post minus pre): Night users <span className="font-mono text-slate-200">{did_day_orders.night_users_change >= 0 ? '+' : ''}{did_day_orders.night_users_change.toFixed(3)}</span> vs Day-only users <span className="font-mono text-slate-200">{did_day_orders.day_only_change >= 0 ? '+' : ''}{did_day_orders.day_only_change.toFixed(3)}</span> orders/customer. Night orders appear mostly <span className="text-white font-medium">incremental</span> rather than cannibalizing daytime, and do <span className="text-white font-medium">not</span> drive higher day demand (confirmed experimentally: day lift +0.95%, p = 0.275).
+            Diff-in-diff daytime change (post minus pre): Night users <span className="font-mono text-slate-200">{did_day_orders.night_users_change >= 0 ? '+' : ''}{did_day_orders.night_users_change.toFixed(3)}</span> vs Day-only users <span className="font-mono text-slate-200">{did_day_orders.day_only_change >= 0 ? '+' : ''}{did_day_orders.day_only_change.toFixed(3)}</span> orders/customer. Night orders appear mostly <span className="text-white font-medium">incremental</span> rather than cannibalizing daytime, and do <span className="text-white font-medium">not</span> drive higher day demand{expDay ? ` (confirmed experimentally: day lift ${formatPct(expDay.lift_pct ?? 0, 2, true)}, p = ${expDay.p_value.toFixed(3)})` : ''}.
           </p>
         </div>
       </div>

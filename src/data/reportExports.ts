@@ -333,7 +333,10 @@ export function buildExperimentMarkdown(data: ZipptoAnalytics): string {
     `- **Sample Ratio Mismatch (SRM):** Treatment ${formatNum(srm.treatment)} (${srm.treatment_pct}%) vs Control ${formatNum(srm.control)} (${srm.control_pct}%) · χ² = ${srm.chi2}, p = ${srm.p_value} (**${srm.pass ? 'PASS' : 'FAIL'}**)`,
     `- **City Balance:** χ² = ${city_balance.chi2}, p = ${city_balance.p_value} (**${city_balance.pass ? 'PASS' : 'FAIL'}**)`,
     `- **Pre-Experiment Balance (W1–W8):** orders/user diff = ${pre_balance.orders_per_user.diff.toFixed(4)} (p = ${pre_balance.orders_per_user.p_value.toFixed(3)}), GMV/user p = ${pre_balance.gmv_per_user.p_value.toFixed(3)}`,
-    '- **Inference method:** Analytical Welch two-sample z/normal SEs for user-level means (`welch_diff_ci`, spot-checked with 1,000 seeded percentile bootstrap resamples on primary night orders/user), two-proportion z-test for rates, and user-clustered delta-method ratio SEs for AOV and CM/order.',
+    '- **Inference method:** Analytical Welch two-sample z/normal SEs for user-level means (`welch_diff_ci`), two-proportion z-test for rates, and user-clustered delta-method ratio SEs for AOV and CM/order.' +
+      (data.experiment.bootstrap_check
+        ? ` Verified on primary night orders/user with **${formatNum(data.experiment.bootstrap_check.n_boot)} exact resampling-with-replacement bootstrap draws** (seed=${data.experiment.bootstrap_check.seed}): 95% CI [${data.experiment.bootstrap_check.ci_low.toFixed(4)}, ${data.experiment.bootstrap_check.ci_high.toFixed(4)}].`
+        : ''),
     '',
     '### Pooled Metrics (Weeks 9–16)',
     '',
@@ -385,7 +388,8 @@ export function buildAiJudgmentMarkdown(data: ZipptoAnalytics): string {
     `1. **Disguised duplicates:** Naive exact-row deduplication only catches ${formatNum(m.exact_raw_dups)} rows, missing ${formatNum(m.disguised_dups)} duplicates masked by city spelling variants or UTC/IST formatting. Normalizing *before* deduplicating by \`order_id\` caught all ${formatNum(m.dup_rows_removed)}.`,
     `2. **Refund timestamps:** Assuming refunds share the parent order's timestamp misclassifies ${formatNum(m.refunds_diff_band)} of ${formatNum(m.refund_rows)} refunds into the wrong night/day band. Linking on \`base_order_id\` fixed Q2 and Q9.`,
     `3. **Trend forecast trap:** Chronological holdout validation showed naive seasonal lag-7 outperformed linear trend extrapolation (MAPE ${data.forecast.validation.naive_mape.toFixed(2)}% vs ${data.forecast.validation.mape.toFixed(2)}%) because the early decline was novelty decay, not perpetual shrinkage.`,
-    `4. **Statistical naming honesty:** Renamed the analytical Welch CI helper from \`bootstrap_diff_ci\` to \`welch_diff_ci\` and added a true seeded percentile bootstrap spot-check (\`n_boot=1000\`, \`seed=42\`).`,
+    `4. **Misleading CI helper name & approximation (actual AI/code mistake caught & fixed):** Earlier code named an analytical Welch normal-approximation function \`bootstrap_diff_ci\`, and a first bootstrap rewrite still fell back to \`rng.gauss(...)\` when binomial variance exceeded 25. Both were caught during code audit: renamed the analytical helper to \`welch_diff_ci\` and replaced the fallback with exact seeded resampling with replacement (\`random.Random(42).choices(...)\`, ${data.experiment.bootstrap_check ? `95% CI [${data.experiment.bootstrap_check.ci_low.toFixed(4)}, ${data.experiment.bootstrap_check.ci_high.toFixed(4)}]` : 'verified'}).`,
+    `5. **Reference SQL column mismatch (actual AI/code mistake caught & fixed):** Inline SQL snippets in \`AskDataPage.tsx\` referenced a non-existent \`cm\` column on \`delivered_orders\`, and a first patch joined \`store_nights\` with wrong column names (\`fixed_cost\`, \`order_date_ist\`) that would also double-count store-night fixed cost per order. Caught by inspecting \`sql/01_cleaning_pipeline.sql\` and fixed to subtract \`store_nights.fixed_store_cost / sn.night_orders\`.`,
   ].join('\n');
 }
 

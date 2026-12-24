@@ -105,67 +105,37 @@ def welch_diff_ci(vals_t, vals_c):
 
 
 def percentile_bootstrap_diff_ci(vals_t, vals_c, n_boot=1000, seed=42):
-    """True seeded nonparametric percentile bootstrap CI for spot-checking Welch analytical CIs.
+    """Genuine seeded nonparametric percentile bootstrap CI via exact resampling with replacement.
 
-    Uses exact empirical CDF / discrete value sampling when values are low-cardinality integers
-    (such as orders per user), which is mathematically identical to full-array resampling and
-    orders of magnitude faster in pure Python.
+    Draws n_t observations with replacement from vals_t and n_c observations with replacement
+    from vals_c on every iteration (zero Gaussian/normal approximation). For low-cardinality
+    arrays, sampling unique values weighted by exact empirical counts is mathematically identical
+    to full-array resampling with replacement and avoids redundant memory indexing.
     """
     rng = random.Random(seed)
     nt = len(vals_t)
     nc = len(vals_c)
     counts_t = sorted(Counter(vals_t).items())
     counts_c = sorted(Counter(vals_c).items())
-    use_counts = len(counts_t) <= 200 and len(counts_c) <= 200
-
-    def boot_mean_from_counts(items, n):
-        # Exact binomial-conditional multinomial draw over discrete support
-        rem_n = n
-        rem_p = 1.0
-        total = 0.0
-        for idx, (val, cnt) in enumerate(items):
-            if rem_n <= 0:
-                break
-            if idx == len(items) - 1:
-                k = rem_n
-            else:
-                p = (cnt / n) / rem_p if rem_p > 0 else 0.0
-                p = min(max(p, 0.0), 1.0)
-                # Fast normal-approx binomial only if very large variance, else exact small-p Poisson/Bernoulli
-                mu = rem_n * p
-                var = rem_n * p * (1.0 - p)
-                if var > 25.0:
-                    k = int(round(rng.gauss(mu, math.sqrt(var))))
-                    k = max(0, min(rem_n, k))
-                elif p < 0.05 and rem_n > 100:
-                    # Knuth exact Poisson draw for rare counts
-                    L = math.exp(-mu)
-                    k = 0
-                    prod = 1.0
-                    while prod > L:
-                        k += 1
-                        prod *= rng.random()
-                    k = min(rem_n, k - 1)
-                else:
-                    k = sum(1 for _ in range(rem_n) if rng.random() < p)
-                rem_p -= cnt / n
-            total += k * val
-            rem_n -= k
-        return total / n
+    t_vals, t_wts = [k for k, _ in counts_t], [v for _, v in counts_t]
+    c_vals, c_wts = [k for k, _ in counts_c], [v for _, v in counts_c]
 
     diffs = []
     for _ in range(n_boot):
-        if use_counts:
-            mt = boot_mean_from_counts(counts_t, nt)
-            mc = boot_mean_from_counts(counts_c, nc)
-        else:
-            mt = sum(vals_t[rng.randrange(nt)] for _ in range(nt)) / nt
-            mc = sum(vals_c[rng.randrange(nc)] for _ in range(nc)) / nc
+        mt = sum(rng.choices(t_vals, weights=t_wts, k=nt)) / nt
+        mc = sum(rng.choices(c_vals, weights=c_wts, k=nc)) / nc
         diffs.append(mt - mc)
     diffs.sort()
     lo_idx = int(0.025 * (n_boot - 1))
     hi_idx = int(0.975 * (n_boot - 1))
-    return {"ci_low": diffs[lo_idx], "ci_high": diffs[hi_idx], "n_boot": n_boot, "seed": seed}
+    return {
+        "metric": "night_orders_per_user",
+        "method": "exact_percentile_bootstrap",
+        "ci_low": round(diffs[lo_idx], 6),
+        "ci_high": round(diffs[hi_idx], 6),
+        "n_boot": n_boot,
+        "seed": seed,
+    }
 
 def proportion_test(k_t, n_t, k_c, n_c):
     pt = k_t / n_t
@@ -944,7 +914,7 @@ exp_metrics = [
                      sum(1 for c in ctrl_ids if user_post_night[c] >= 2), len(ctrl_ids)), "pct"),
 ]
 
-# Spot-verify primary metric Welch CI against true seeded percentile bootstrap (n_boot=500)
+# Spot-verify primary metric Welch CI against genuine seeded percentile bootstrap (exact resampling with replacement)
 boot_spot = percentile_bootstrap_diff_ci(
     [user_post_night[c] for c in trt_ids],
     [user_post_night[c] for c in ctrl_ids],
@@ -1812,6 +1782,7 @@ payload = {
         ],
         "novelty_weekly": novelty_weekly,
         "by_city": exp_by_city,
+        "bootstrap_check": boot_spot,
     },
     "customers": {
         "night_buyers": total_night_buyers,

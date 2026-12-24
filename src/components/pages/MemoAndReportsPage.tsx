@@ -161,6 +161,14 @@ export function MemoAndReportsPage({ data }: MemoAndReportsPageProps) {
             <Printer className="w-3.5 h-3.5" />
             Print / Save CFO Memo PDF
           </button>
+          <a
+            href="/reports/zippto_night_owl_final_report.pdf"
+            download="zippto_night_owl_final_report.pdf"
+            className="h-9 px-3.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-xs font-medium text-emerald-300 flex items-center gap-1.5 transition-colors whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Final Report (.pdf)
+          </a>
           <button
             onClick={() => triggerDownload('executive_report.md', buildExecutiveReportMarkdown(data))}
             className="h-9 px-3.5 rounded-lg border border-slate-700 hover:bg-slate-800 text-xs font-medium text-slate-200 flex items-center gap-1.5 transition-colors whitespace-nowrap"
@@ -443,7 +451,8 @@ export function MemoAndReportsPage({ data }: MemoAndReportsPageProps) {
                 <strong>1. Disguised duplicates:</strong> Naive exact-row deduplication only removes <span className="font-mono">{formatNum(m.exact_raw_dups)}</span> rows, missing <span className="font-mono">{formatNum(m.disguised_dups)}</span> duplicates masked by city spellings or UTC vs IST formatting. Normalizing <em>before</em> deduplicating by <span className="font-mono">order_id</span> caught all <span className="font-mono">{formatNum(m.dup_rows_removed)}</span>.<br />
                 <strong>2. Refund timestamps:</strong> Initially assuming refunds share the parent order&apos;s timestamp misclassifies <span className="font-mono">{formatNum(m.refunds_diff_band)}</span> of <span className="font-mono">{formatNum(m.refund_rows)}</span> refunds into the wrong night/day band. Joining on <span className="font-mono">base_order_id</span> fixed Q2 and Q9.<br />
                 <strong>3. Trend forecast trap:</strong> A linear trend looked tidy visually, but chronological holdout validation revealed naive seasonal lag-7 beat it (MAPE {data.forecast.validation.naive_mape.toFixed(2)}% vs {data.forecast.validation.mape.toFixed(2)}%) because the decline was early novelty decay, not perpetual shrinkage.<br />
-                <strong>4. CI naming &amp; margin definition:</strong> Renamed the analytical Welch CI helper (<span className="font-mono">welch_diff_ci</span>) and verified it against a seeded 1,000-resample percentile bootstrap spot-check. Documented primary <span className="font-mono">cost_sheet.json</span> CM separately from refund-adjusted sensitivity.
+                <strong>4. CI helper naming &amp; Gaussian fallback (code audit fix):</strong> Earlier code named an analytical Welch CI helper <span className="font-mono">bootstrap_diff_ci</span>, and an initial rewrite fell back to <span className="font-mono">rng.gauss()</span> when binomial variance exceeded 25. Renamed to <span className="font-mono">welch_diff_ci</span> and replaced with exact seeded resampling with replacement{data.experiment.bootstrap_check ? ` (${data.experiment.bootstrap_check.n_boot.toLocaleString('en-IN')} draws, seed=${data.experiment.bootstrap_check.seed}, 95% CI [${data.experiment.bootstrap_check.ci_low.toFixed(4)}, ${data.experiment.bootstrap_check.ci_high.toFixed(4)}])` : ''}.<br />
+                <strong>5. Reference SQL mismatch (code audit fix):</strong> Inline snippets in <span className="font-mono">AskDataPage.tsx</span> referenced a non-existent <span className="font-mono">cm</span> column and later mismatched <span className="font-mono">store_nights</span> column names; aligned against <span className="font-mono">sql/01_cleaning_pipeline.sql</span> to divide <span className="font-mono">fixed_store_cost / night_orders</span>.
               </p>
             </div>
           </div>

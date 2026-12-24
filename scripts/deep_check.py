@@ -105,7 +105,10 @@ print("Missing delivered_minutes in DELIVERED:", sum(1 for r in clean_all if r["
 print("Non-positive delivered_minutes:", sum(1 for r in clean_all if r["deliv_f"] is not None and r["deliv_f"] <= 0))
 print("Negative discount:", sum(1 for r in clean_all if r["disc_f"] < 0))
 print("Negative delivery_fee:", sum(1 for r in clean_all if r["dfee_f"] < 0))
-print("Discount > GMV:", sum(1 for r in clean_all if r["disc_f"] > r["gmv_f"]))
+print("Discount > GMV (all rows, incl. negative refunds):", sum(1 for r in clean_all if r["disc_f"] > r["gmv_f"]))
+print("Discount > GMV (DELIVERED only):", sum(1 for r in clean_all if r["status"] == "DELIVERED" and r["disc_f"] > r["gmv_f"]))
+print("Max DELIVERED IST:", max(r["dt_ist"] for r in clean_all if r["status"] == "DELIVERED"))
+print("Max REFUNDED IST:", max(r["dt_ist"] for r in clean_all if r["status"] == "REFUNDED"))
 
 # Check refunds linking to delivered orders
 delivered_map = {r["order_id"]: r for r in clean_all if r["status"] == "DELIVERED"}

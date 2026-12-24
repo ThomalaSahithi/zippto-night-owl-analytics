@@ -15,17 +15,30 @@ End-to-end analytics dashboard evaluating whether Zippto's midnight-to-4 AM deli
 - **Experiment (ITT, n = 42,000 assigned users):**
   - Pooled 8-week lift: `+14.85%` night orders/user (`p < 0.0001`), **CM/user `−₹14.16` (`−4.34%`, `p < 0.0001`)**.
   - **Novelty decay:** `+36.57%` (W9) → `+27.19%` (W10) → `+12.05%` (W11) → **`−0.03%` (W16)**.
-  - **Inference:** Analytical Welch two-sample z/normal SEs (`welch_diff_ci`), spot-checked against 1,000 seeded percentile bootstrap resamples (`seed=42`).
+  - **Inference:** Analytical Welch two-sample z/normal SEs (`welch_diff_ci`), verified against **1,000 genuine seeded exact resampling-with-replacement bootstrap draws** (`random.Random(42).choices`, zero Gaussian approximation): 95% CI `[0.0676, 0.1250]` vs Welch `[0.0670, 0.1262]`.
 - **Habit & Retention:** `85.72%` night repeat rate (`7,687 / 8,968`), with no significant daytime order spillover (`+0.95%`, `p = 0.275`).
+
+## Final PDF Report
+
+A complete, multi-page PDF report containing the 1-page CFO Decision Memo, Data Quality & ETL Audit, Unit Economics, Experiment Readout (including bootstrap verification and weekly novelty decay), Customer Behaviour, Demand Forecast, AI Judgment & Actual Mistakes Caught Log, and all 12 verified Business Questions + SQLite SQL is generated at:
+
+- **File:** `public/reports/zippto_night_owl_final_report.pdf`
+- **In-app:** Open **CFO Memo & Reports** and click **Final Report (.pdf)** (or **Print / Save CFO Memo PDF** for a 1-page browser print of the memo alone).
+- **Regenerate from JSON (Python 3 stdlib only):**
+  ```bash
+  python3 scripts/generate_pdf_report.py
+  ```
 
 ## Quick Start (Dashboard Only)
 
-The pre-computed analytical output `src/data/zipptoAnalytics.json` is committed, so you can run the dashboard immediately without downloading the raw dataset:
+The pre-computed analytical output `src/data/zipptoAnalytics.json` is committed, so you can run the dashboard immediately without downloading the raw dataset (no login required):
 
 ```bash
 npm install
 npm run dev
 ```
+
+Note: Use **one** consistent package manager when pushing to GitHub. `package-lock.json` is generated for `npm`; remove `bun.lock` if standardizing on `npm` (or vice versa if standardizing on `bun`).
 
 Note: The **Ask the Data** tab is a **deterministic rule-based assistant** that reads `src/data/zipptoAnalytics.json` using keyword rules (no external LLM/Gemini API key required).
 
@@ -61,10 +74,12 @@ Expected files inside `public/assets/aistudio/` (either plain names or AI Studio
 - `cost_rider_by_hour.csv`
 - `cost_sheet.json`
 
-3. Run the Python ETL, validation assertions, SQLite verification of all 12 queries, and JSON generator (Python 3 stdlib only — no pip packages needed):
+3. Run the Python ETL, validation assertions, SQLite verification, PDF generator, and standalone SQL validator (Python 3 stdlib only — no pip packages needed):
 
 ```bash
 python3 scripts/build_analytics.py
+python3 scripts/validate_sql.py
+python3 scripts/generate_pdf_report.py
 ```
 
 ## Executing the Standalone SQLite Queries
@@ -88,9 +103,12 @@ npm run build   # Production Vite build
 ## Project Structure
 
 - `scripts/explore_data.py` — initial schema and anomaly profiler
-- `scripts/deep_check.py` — integrity, duplicate, timezone, and refund-link assertions
-- `scripts/build_analytics.py` — reproducible Python ETL, validation assertions, `welch_diff_ci` + bootstrap spot-check, SQLite execution of all 12 queries, forecasting, and cube generator producing `src/data/zipptoAnalytics.json`
+- `scripts/deep_check.py` — integrity, duplicate, timezone, discount/GMV, and refund-link assertions
+- `scripts/build_analytics.py` — reproducible Python ETL, validation assertions, `welch_diff_ci` + genuine exact resampling-with-replacement bootstrap check, SQLite execution of all 12 queries, forecasting, and cube generator producing `src/data/zipptoAnalytics.json`
+- `scripts/validate_sql.py` — standalone validator executing the actual submitted `sql/01_cleaning_pipeline.sql` and `sql/06_all_12_answers.sql` files directly against SQLite and asserting exact match with `src/data/zipptoAnalytics.json`
+- `scripts/generate_pdf_report.py` — pure-Python generator producing `public/reports/zippto_night_owl_final_report.pdf`
 - `sql/01_cleaning_pipeline.sql` — executable SQLite schema, cleaning transforms, and indexed analytical tables
 - `sql/06_all_12_answers.sql` — executable SQLite queries for all 12 business questions
+- `public/reports/zippto_night_owl_final_report.pdf` — generated multi-page final competition report PDF
 - `src/components/pages/` — 9 interactive dashboard views (Overview, Unit Economics, 12 Questions & SQL, Experiment Results, Customer Behaviour, Data Quality, Demand Forecast, CFO Memo & Reports, Ask the Data — Rule-Based)
 - `src/data/reportExports.ts` — one-click dynamic downloads for Executive Report (`.md` with CFO memo, formulas, DQ audit, experiment readout, AI verification log, and all 12 Q&A + SQL), standalone CFO Memo (`.md`), 12 Answers (`.md`), and combined SQLite suite (`.sql`)

@@ -210,10 +210,10 @@ export function ForecastPage({ data }: ForecastPageProps) {
             <p className="text-xs text-slate-400">Chronological split: {val.train_window} → {val.test_window}</p>
           </div>
           <p className="text-xs text-slate-300 leading-relaxed">
-            In chronological backtesting over the last 14 days (W15–W16), the <span className="text-white font-medium">naive seasonal lag-7 baseline</span> achieved a lower error (<span className="font-mono text-emerald-400">MAPE 3.47%, MAE 17.2</span>) than the linear-trend + day-of-week model (<span className="font-mono text-amber-300">MAPE 4.61%, MAE 23.6</span>).
+            In chronological backtesting over the last 14 days (W15–W16), the <span className="text-white font-medium">naive seasonal lag-7 baseline</span> achieved a lower error (<span className="font-mono text-emerald-400">MAPE {val.naive_mape.toFixed(2)}%, MAE {val.naive_mae.toFixed(1)}</span>) than the linear-trend + day-of-week model (<span className="font-mono text-amber-300">MAPE {val.mape.toFixed(2)}%, MAE {val.mae.toFixed(1)}</span>).
           </p>
           <p className="text-xs text-slate-400 leading-relaxed">
-            <span className="text-slate-200 font-medium">Why?</span> The steepest decline happened in Weeks 9–11 when free-delivery novelty wore off in the treatment arm—not as a permanent downward trend. Extrapolating a linear slope forward likely <span className="text-white">understates</span> steady-state W17–W20 demand (closer to the flat W15–W16 run-rate of ~3,540 orders/week).
+            <span className="text-slate-200 font-medium">Why?</span> The steepest decline happened in Weeks 9–11 when free-delivery novelty wore off in the treatment arm—not as a permanent downward trend. Extrapolating a linear slope forward likely <span className="text-white">understates</span> steady-state W17–W20 demand (closer to the flat W15–W16 run-rate of ~{formatNum(Math.round(fc.weekly.filter((w) => !w.is_forecast).slice(-2).reduce((s, w) => s + (w.actual ?? 0), 0) / 2))} orders/week).
           </p>
           <div className="overflow-x-auto pt-1">
             <table className="w-full text-xs">

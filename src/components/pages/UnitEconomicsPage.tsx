@@ -114,7 +114,8 @@ export function UnitEconomicsPage({ data, filters, filteredRows, onResetFilters 
       );
       const ctrl = summarize(ctrlRows);
       const trt = summarize(trtRows);
-      const waivedFee = trt.orders * 25;
+      const avgCtrlFee = ctrl.orders > 0 ? ctrl.deliveryFees / ctrl.orders : 25;
+      const waivedFee = Math.max(0, trt.orders * avgCtrlFee - trt.deliveryFees);
       const totalOrders = ctrl.orders + trt.orders;
       const currentCm = ctrl.cm + trt.cm;
       const restoredCm = currentCm + waivedFee;
@@ -206,9 +207,18 @@ export function UnitEconomicsPage({ data, filters, filteredRows, onResetFilters 
           {/* KPI Strip */}
           <div className="grid grid-cols-2 lg:grid-cols-5 gap-3.5">
         <KpiCard label="Total GMV" value={formatINRCompact(agg.gmv)} subtext={`AOV ${formatINR(agg.aov, 2)}`} />
-        <KpiCard label="Net Revenue" value={formatINRCompact(agg.netRevenue)} subtext={`${formatINR(waterfallData.effRevPo, 2)} / order`} tone="accent" />
+        <KpiCard
+          label={refundAdjusted ? 'Adj. Net Revenue' : 'Net Revenue'}
+          value={formatINRCompact(refundAdjusted ? agg.netRevenue - 0.22 * agg.refunds : agg.netRevenue)}
+          subtext={`${formatINR(waterfallData.effRevPo, 2)} / order${refundAdjusted ? ' (excl. 22% refund loss)' : ''}`}
+          tone="accent"
+        />
         <KpiCard label="Rider + Packaging" value={formatINRCompact(agg.riderCost + agg.pkgCost)} subtext={`${formatINR(waterfallData.riderPo + waterfallData.pkgPo, 2)} / order`} />
-        <KpiCard label="Night Store Fixed" value={formatINRCompact(agg.storeNightCost)} subtext={`${formatINR(waterfallData.storePo, 2)} / order · 0 empty nights`} />
+        <KpiCard
+          label="Night Store Fixed"
+          value={formatINRCompact(agg.storeNightCost)}
+          subtext={`${formatINR(waterfallData.storePo, 2)} / order · ${data.meta.zero_order_store_nights} empty nights`}
+        />
         <KpiCard
           label="Contribution Margin"
           value={formatINR(waterfallData.cmPo, 2, true)}
@@ -301,8 +311,8 @@ export function UnitEconomicsPage({ data, filters, filteredRows, onResetFilters 
             </table>
           </div>
           <p className="text-[11px] text-slate-500 mt-3 leading-relaxed">
-            *Lower-bound projection assumes constant volume after reverting free delivery. Validated in W16 where free-delivery lift had already converged to −0.03%.
-            BE Density = orders per store-night required to break even on ₹2,300 fixed store cost at ₹25 delivery fee.
+            *Lower-bound projection assumes constant volume after reverting free delivery. Validated in W{data.experiment.novelty_weekly[data.experiment.novelty_weekly.length - 1]?.week ?? 16} where free-delivery lift had already converged to {formatPct(data.experiment.novelty_weekly[data.experiment.novelty_weekly.length - 1]?.lift_pct ?? 0, 2, true)}.
+            BE Density = orders per store-night required to break even on {formatINR(data.meta.cost_sheet.night_store_cost_per_store_per_night_inr, 0)} fixed store cost at ₹25 delivery fee.
           </p>
         </div>
       </div>
@@ -369,7 +379,7 @@ export function UnitEconomicsPage({ data, filters, filteredRows, onResetFilters 
               Store-Level Night Drill-Down ({sortedStores.length} {filters.city === 'all' ? 'Night-Enabled Dark Stores' : `${filters.city} Dark Stores`})
             </h3>
             <p className="text-xs text-slate-400">
-              W9–W16 · all experiment groups · {sortedStores.length * 56} store-nights · 0 zero-order store-nights · Fixed ₹1,28,800/store over 8 weeks
+              W9–W16 · all experiment groups · {sortedStores.length * data.meta.post_launch_nights} store-nights · {sortedStores.reduce((s, x) => s + x.zero_order_nights, 0)} zero-order store-nights · Fixed {formatINR(data.meta.post_launch_nights * data.meta.cost_sheet.night_store_cost_per_store_per_night_inr, 0)}/store over 8 weeks
             </p>
           </div>
           <div className="flex items-center gap-1 p-1 bg-[#080D1A] border border-slate-800 rounded-lg">

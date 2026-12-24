@@ -178,7 +178,7 @@ export function DataQualityPage({ data }: DataQualityPageProps) {
           </div>
           <div className="space-y-3.5 text-xs leading-relaxed">
             <div className="pb-3 border-b border-slate-800/70">
-              <div className="font-semibold text-white mb-1">1. Disguised Duplicates (2,569 missed by full-row dedup)</div>
+              <div className="font-semibold text-white mb-1">1. Disguised Duplicates ({formatNum(m.disguised_dups)} missed by full-row dedup)</div>
               <p className="text-slate-400">
                 Exact full-row dedup catches only <span className="font-mono text-slate-200">{formatNum(m.exact_raw_dups)}</span> duplicates.
                 After normalizing city spellings and UTC→IST timestamps, <span className="font-mono text-white font-medium">{formatNum(m.dup_rows_removed)}</span> duplicate order_ids exist with <span className="text-emerald-400">zero field mismatches</span>.

@@ -56,14 +56,17 @@ export function ExperimentPage({ data }: ExperimentPageProps) {
   const primaryNight = metrics.find((m) => m.key === 'night_orders_per_user')!;
   const totalCmUser = metrics.find((m) => m.key === 'cm_per_user')!;
   const nightConv = metrics.find((m) => m.key === 'night_conversion')!;
+  const week9 = novelty_weekly[0];
   const week16 = novelty_weekly[novelty_weekly.length - 1];
+  const boot = data.experiment.bootstrap_check;
 
   return (
     <div className="space-y-6">
       <div>
         <h2 className="text-lg font-semibold text-white">Free Delivery Experiment Readout (Intention-to-Treat)</h2>
         <p className="text-xs text-slate-400">
-          Unit of randomization: customer_id (42,000 eligible users assigned 28 Sep 2026) · Treatment: ₹0 night delivery fee vs Control: ₹25 · Welch ITT + delta-method cluster-robust SEs
+          Unit of randomization: customer_id ({formatNum(srm.total)} eligible users assigned 28 Sep 2026) · Treatment: ₹0 night delivery fee vs Control: ₹25 · Welch ITT + delta-method cluster-robust SEs
+          {boot ? ` · Exact bootstrap check (${formatNum(boot.n_boot)} resamples, seed=${boot.seed}): 95% CI [${boot.ci_low.toFixed(4)}, ${boot.ci_high.toFixed(4)}]` : ''}
         </p>
       </div>
 
@@ -72,7 +75,7 @@ export function ExperimentPage({ data }: ExperimentPageProps) {
         <KpiCard
           label="Night Orders Lift (All 8 Wks)"
           value={formatPct(primaryNight.lift_pct ?? 0, 2, true)}
-          subtext={`0.7467 vs 0.6501/user · p ${formatPValue(primaryNight.p_value)}`}
+          subtext={`${primaryNight.treatment.toFixed(4)} vs ${primaryNight.control.toFixed(4)}/user · p ${formatPValue(primaryNight.p_value)}`}
           tone="accent"
         />
         <KpiCard
@@ -90,7 +93,7 @@ export function ExperimentPage({ data }: ExperimentPageProps) {
         <KpiCard
           label="Night Conversion Rate"
           value={`${(nightConv.treatment * 100).toFixed(2)}% vs ${(nightConv.control * 100).toFixed(2)}%`}
-          subtext={`+${((nightConv.diff) * 100).toFixed(2)} pp · p = ${formatPValue(nightConv.p_value)} (not sig)`}
+          subtext={`${nightConv.diff >= 0 ? '+' : ''}${(nightConv.diff * 100).toFixed(2)} pp · p = ${formatPValue(nightConv.p_value)} (${nightConv.significant_95 ? 'sig' : 'not sig'})`}
         />
       </div>
 
@@ -101,10 +104,10 @@ export function ExperimentPage({ data }: ExperimentPageProps) {
             <div>
               <h3 className="text-sm font-semibold text-white">Weekly Novelty Decay: Free Delivery Lift (%) with 95% CI</h3>
               <p className="text-xs text-slate-400">
-                Lift collapsed monotonically from +36.6% at launch (W9) to −0.03% by Week 16
+                Lift fell from {formatPct(week9.lift_pct, 1, true)} at launch (W{week9.week}) to {formatPct(week16.lift_pct, 2, true)} by Week {week16.week}
               </p>
             </div>
-            <span className="text-xs text-rose-400 font-medium">Zero lift by W16</span>
+            <span className="text-xs text-rose-400 font-medium">Zero lift by W{week16.week}</span>
           </div>
           <div className="h-[295px] w-full">
             <ResponsiveContainer width="100%" height="100%">
@@ -338,7 +341,8 @@ export function ExperimentPage({ data }: ExperimentPageProps) {
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs text-slate-300 leading-relaxed">
           <div>
             <div className="font-medium text-white mb-1">Novelty vs long-run equilibrium</div>
-            Pooling W9–W16 masks the rapid decay from +36.6% to −0.03%. Using the 8-week average (+14.85%) to justify an ongoing subsidy would materially overstate steady-state impact.
+            Pooling W{week9.week}–W{week16.week} masks the rapid decay from {formatPct(week9.lift_pct, 1, true)} to {formatPct(week16.lift_pct, 2, true)}. Using the 8-week average ({formatPct(primaryNight.lift_pct ?? 0, 2, true)}) to justify an ongoing subsidy would materially overstate steady-state impact.
+            {boot ? ` Verified with ${formatNum(boot.n_boot)} exact resampling-with-replacement bootstrap draws (seed=${boot.seed}): 95% CI [${boot.ci_low.toFixed(4)}, ${boot.ci_high.toFixed(4)}] vs Welch [${primaryNight.ci_low.toFixed(4)}, ${primaryNight.ci_high.toFixed(4)}].` : ''}
           </div>
           <div>
             <div className="font-medium text-white mb-1">Network / rider interference (SUTVA)</div>
