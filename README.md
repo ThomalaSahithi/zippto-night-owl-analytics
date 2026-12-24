@@ -29,11 +29,11 @@ End-to-end profitability, unit economics, A/B experiment, cohort behavior, forec
 
 ## 3. Dashboard Features & Filter Scope
 
-All 9 pages run client-side from precomputed `src/data/zipptoAnalytics.json` with **no login and no external API keys required**.
+All 8 dashboard pages run client-side from precomputed `src/data/zipptoAnalytics.json` with **no login and no external API keys required**. The Overview page opens directly with the competition **Problem Statement**.
 
 | Page | Filters Applied? | Scope Explanation |
 | --- | --- | --- |
-| **Executive Overview** | Yes (All 4) | City, period/week, hour band & experiment group filters dynamically slice KPIs, charts & trends |
+| **Executive Overview** | Yes (All 4) | Problem Statement, executive verdict, and city, period/week, hour band & experiment group filters dynamically slicing KPIs, charts & trends |
 | **Unit Economics** | Yes (All 4) | Filtered CM waterfall, hourly economics, store-level table & refund-adjusted CM toggle |
 | **Experiment Results** | Yes (City, Week, Group) | Default shows full ITT readout; city shows exact precomputed ITT CI/p-value + weekly series; week slices `novelty_weekly`; single-arm shows descriptive metrics only (explaining why lift/CI require both arms) |
 | **Customer Behaviour** | Yes (City, Period) | Updates customer-base KPIs and weekly orders/customer chart; highlights selected cohort week; keeps repeat rate & cohorts on the official 42,000-customer baseline with an explicit explanation |
@@ -41,12 +41,12 @@ All 9 pages run client-side from precomputed `src/data/zipptoAnalytics.json` wit
 | **Ask the Data (Rules)** | Partial | Deterministic rule-based assistant (no LLM/API key); ad-hoc slice queries use active filters while curated answers print their own explicit scope |
 | **12 Questions & SQL** | No (Full dataset) | Official answers and SQLite SQL matching `sql/06_all_12_answers.sql` |
 | **Data Quality Audit** | No (Full dataset) | Complete raw-to-clean row lineage across all `340,249` raw rows |
-| **CFO Memo & Reports** | No (Full dataset) | 1-page CFO memo, AI verification log, Markdown/SQL exports & Final PDF download |
 
-## 4. Final PDF Report
+## 4. Final PDF Report (Standalone Submission File)
 
-- **Repository path:** `public/reports/zippto_night_owl_final_report.pdf` (copied automatically to `dist/reports/zippto_night_owl_final_report.pdf` on build)
-- **Live download:** Open **CFO Memo & Reports** and click **Final Report (.pdf)**
+A standalone multi-page PDF report containing the 1-page CFO Decision Memo, Data Quality & ETL Audit, Unit Economics, Experiment Readout, Customer Behaviour, Demand Forecast, AI Judgment log, and all 12 verified Business Questions + SQLite SQL is kept separately in the repository for the competition submission (not linked in the live dashboard UI):
+
+- **Repository path:** `public/reports/zippto_night_owl_final_report.pdf`
 - **Contents (5 pages):** 1-page CFO Decision Memo, Data Quality Audit + City Variants, Experiment Readout (including bootstrap check & W9–W16 novelty table), Customer Behaviour + Forecast + AI Judgment & Mistakes Caught, and all 12 Business Questions + verified SQLite queries.
 - **Regenerate from JSON (Python 3 stdlib only):**
   ```bash
@@ -126,7 +126,7 @@ This project is a pure static Vite + React SPA (`vercel.json` included): no back
    - **Output Directory:** `dist`
    - **Environment Variables:** None required.
 4. Click **Deploy**. Static files (including `/reports/zippto_night_owl_final_report.pdf`) are served directly, and unknown paths fall back to `/index.html`.
-5. After deployment, verify in an incognito browser window that all 9 pages load with no login, filters update Overview/Unit Economics/Ask Data, and **Final Report (.pdf)** downloads cleanly.
+5. After deployment, verify in an incognito browser window that all 8 pages load with no login, the Problem Statement displays on Overview, and interactive filters update Overview, Unit Economics, Experiment Results, Customer Behaviour, Demand Forecast, and Ask the Data cleanly.
 
 ## 8. Project Structure
 

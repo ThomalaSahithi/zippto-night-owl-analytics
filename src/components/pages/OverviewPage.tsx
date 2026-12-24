@@ -181,15 +181,28 @@ export function OverviewPage({ data, filters, filteredRows, onNavigate, onResetF
 
   return (
     <div className="space-y-6">
+      {/* Problem Statement Section */}
+      <section className="bg-[#0B1224] border border-slate-800/80 rounded-xl p-5 sm:p-6 space-y-2">
+        <div className="text-[11px] font-semibold uppercase tracking-wider text-blue-400">
+          Problem Statement
+        </div>
+        <h2 className="text-base sm:text-lg font-semibold text-white tracking-tight">
+          Zippto Night Owl: Are late-night orders making or losing money?
+        </h2>
+        <p className="text-sm text-slate-300 leading-relaxed max-w-4xl">
+          Zippto launched midnight-to-4 AM grocery delivery across four Indian cities and offered free delivery to a random half of users. The objective is to determine whether late-night orders are profitable, whether free delivery creates customer habits, and what the CFO should do.
+        </p>
+      </section>
+
       {/* Executive Takeaway Banner (100% data-driven) */}
       <div className="bg-[#0E1629] border border-blue-500/25 rounded-xl p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="space-y-1.5 max-w-3xl">
           <div className="text-xs font-medium text-blue-400">
             Executive verdict · {data.meta.launch_date} onward (56 nights)
           </div>
-          <h2 className="text-lg sm:text-xl font-semibold text-white tracking-tight text-balance">
+          <h3 className="text-lg sm:text-xl font-semibold text-white tracking-tight text-balance">
             Modify Night Owl: end blanket free delivery and consolidate low-density cities
-          </h2>
+          </h3>
           <p className="text-sm text-slate-300 leading-relaxed">
             Late-night orders lose <span className="font-mono text-rose-400 font-medium">{formatINR(data.meta.night_cm_per_order, 2, true)}</span>/order overall
             ({formatINRCompact(data.meta.night_cm_total, true)} across {formatNum(data.meta.night_orders_since_launch)} orders)—yet{' '}
@@ -201,10 +214,10 @@ export function OverviewPage({ data, filters, filteredRows, onNavigate, onResetF
         </div>
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
           <button
-            onClick={() => onNavigate('memo')}
+            onClick={() => onNavigate('questions')}
             className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition-colors whitespace-nowrap"
           >
-            Read CFO Memo
+            Explore 12 Questions &amp; SQL
           </button>
           <button
             onClick={() => onNavigate('economics')}

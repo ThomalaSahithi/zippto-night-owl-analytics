@@ -6,7 +6,6 @@ import {
   Users,
   ShieldCheck,
   TrendingUp,
-  FileText,
   MessageSquare,
   Moon,
   X,
@@ -28,7 +27,6 @@ const NAV_ITEMS: Array<{ id: PageId; label: string; group: string; icon: typeof 
   { id: 'forecast', label: 'Demand Forecast', group: 'Analytics', icon: TrendingUp },
   { id: 'questions', label: '12 Questions & SQL', group: 'Governance', icon: ListChecks },
   { id: 'quality', label: 'Data Quality Audit', group: 'Governance', icon: ShieldCheck },
-  { id: 'memo', label: 'CFO Memo & Reports', group: 'Decision', icon: FileText },
   { id: 'ask', label: 'Ask the Data (Rules)', group: 'Decision', icon: MessageSquare },
 ];
 

@@ -6,7 +6,6 @@ export type PageId =
   | 'customers'
   | 'quality'
   | 'forecast'
-  | 'memo'
   | 'ask';
 
 export type PeriodFilter = 'post_launch' | 'all_16w' | 'pre_launch' | string; // e.g. 'W9'..'W16'

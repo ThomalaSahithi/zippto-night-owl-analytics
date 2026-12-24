@@ -4,11 +4,10 @@
  */
 
 import { useMemo, useState } from 'react';
-import { Menu, Download, MessageSquare } from 'lucide-react';
+import { Menu, MessageSquare } from 'lucide-react';
 import analyticsRaw from './data/zipptoAnalytics.json';
 import type { FilterState, PageId, ZipptoAnalytics } from './types/analytics';
-import { filterCube, triggerDownload } from './utils/dataEngine';
-import { buildExecutiveReportMarkdown } from './data/reportExports';
+import { filterCube } from './utils/dataEngine';
 import { Sidebar } from './components/Sidebar';
 import { FilterBar } from './components/FilterBar';
 import { OverviewPage } from './components/pages/OverviewPage';
@@ -18,7 +17,6 @@ import { ExperimentPage } from './components/pages/ExperimentPage';
 import { CustomersPage } from './components/pages/CustomersPage';
 import { DataQualityPage } from './components/pages/DataQualityPage';
 import { ForecastPage } from './components/pages/ForecastPage';
-import { MemoAndReportsPage } from './components/pages/MemoAndReportsPage';
 import { AskDataPage } from './components/pages/AskDataPage';
 
 const data = analyticsRaw as unknown as ZipptoAnalytics;
@@ -38,7 +36,6 @@ const PAGE_TITLES: Record<PageId, string> = {
   customers: 'Customer Behaviour',
   quality: 'Data Quality Audit',
   forecast: 'Demand Forecast',
-  memo: 'CFO Memo & Reports',
   ask: 'Ask the Data (Rule-Based)',
 };
 
@@ -168,19 +165,12 @@ export default function App() {
             {activePage !== 'ask' && (
               <button
                 onClick={() => setActivePage('ask')}
-                className="h-9 px-3.5 rounded-lg border border-slate-700/80 hover:bg-slate-800 text-xs font-medium text-slate-200 flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                className="h-9 px-3.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white flex items-center gap-1.5 transition-colors whitespace-nowrap"
               >
-                <MessageSquare className="w-3.5 h-3.5 text-violet-400" />
+                <MessageSquare className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">Ask Data (Rules)</span>
               </button>
             )}
-            <button
-              onClick={() => triggerDownload('zippto_executive_report.md', buildExecutiveReportMarkdown(data))}
-              className="h-9 px-3.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white flex items-center gap-1.5 transition-colors whitespace-nowrap"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Export Report</span>
-            </button>
           </div>
         </header>
 
@@ -207,7 +197,7 @@ export default function App() {
                 Official full-dataset view · All 4 cities · {data.meta.raw_rows.toLocaleString('en-IN')} raw → {data.meta.delivered_all_16w.toLocaleString('en-IN')} delivered ({data.meta.delivered_since_launch.toLocaleString('en-IN')} since launch)
               </span>
               <span className="text-slate-500">
-                Filters do not apply on governance/report pages · Active on Overview, Unit Economics, Experiment, Customers, Forecast &amp; Ask Data
+                Filters do not apply on governance pages · Active on Overview, Unit Economics, Experiment, Customers, Forecast &amp; Ask Data
               </span>
             </div>
           )}
@@ -234,7 +224,6 @@ export default function App() {
           {activePage === 'customers' && <CustomersPage data={data} filters={filters} />}
           {activePage === 'quality' && <DataQualityPage data={data} />}
           {activePage === 'forecast' && <ForecastPage data={data} filters={filters} />}
-          {activePage === 'memo' && <MemoAndReportsPage data={data} />}
           {activePage === 'ask' && (
             <AskDataPage data={data} filters={filters} filteredRows={filteredRows} />
           )}
