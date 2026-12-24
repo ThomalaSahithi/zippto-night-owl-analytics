@@ -52,13 +52,34 @@ def pdf_safe(text: str) -> str:
     return out.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
 
 
+def format_indian_int(n: int) -> str:
+    s = str(abs(n))
+    if len(s) <= 3:
+        return s
+    last3 = s[-3:]
+    rest = s[:-3]
+    groups = []
+    while len(rest) > 2:
+        groups.append(rest[-2:])
+        rest = rest[:-2]
+    if rest:
+        groups.append(rest)
+    groups.reverse()
+    return ",".join(groups) + "," + last3
+
+
 def fmt_inr(val: float, dec: int = 0, sign: bool = False) -> str:
     s = ""
     if sign:
         s = "+" if val > 0 else ("-" if val < 0 else "")
     elif val < 0:
         s = "-"
-    return f"{s}Rs {abs(val):,.{dec}f}"
+    rounded = round(abs(val), dec)
+    int_part = int(rounded)
+    if dec > 0:
+        frac = f"{rounded:.{dec}f}".split(".")[1]
+        return f"{s}Rs {format_indian_int(int_part)}.{frac}"
+    return f"{s}Rs {format_indian_int(int_part)}"
 
 
 def fmt_p(p: float) -> str:
@@ -190,7 +211,7 @@ class PdfBuilder:
                 lines = textwrap.wrap(str(cell), width=max_ch) or [""]
                 wrapped_cells.append(lines)
                 max_lines = max(max_lines, len(lines))
-            needed = max(row_h, max_lines * (font_size + 1.8) + 4.0)
+            needed = max(row_h, max_lines * (font_size + 2.4) + 5.0)
             if self.y - needed < MARGIN_BOT:
                 self.new_page()
                 draw_header()
@@ -198,7 +219,7 @@ class PdfBuilder:
                 self.rect_fill(MARGIN_X, self.y - needed + 4, CONTENT_W, needed, 0.96, 0.97, 0.99)
             x = MARGIN_X
             for i, lines in enumerate(wrapped_cells):
-                ly = self.y - 7
+                ly = self.y - 6.4
                 for ln in lines:
                     self.text_at(x + 4, ly, ln, font="F1", size=font_size, color=(0.12, 0.16, 0.23))
                     ly -= font_size + 2.4
@@ -434,10 +455,10 @@ def main() -> None:
             for s in data["data_quality"]["steps"]
         ],
         [92, 130, 56, 178, 56],
-        font_size=6.4,
-        row_h=11.0,
-        hdr_h=13.2,
-        space_after=4.5,
+        font_size=6.2,
+        row_h=10.6,
+        hdr_h=12.6,
+        space_after=4.0,
     )
 
     city_spell_rows = []
@@ -448,10 +469,10 @@ def main() -> None:
         ["Canonical City", "Raw Spelling Variants Standardized (13 variants across 4 cities)"],
         city_spell_rows,
         [95, 415],
-        font_size=6.6,
-        row_h=11.0,
-        hdr_h=13.2,
-        space_after=4.5,
+        font_size=6.4,
+        row_h=10.6,
+        hdr_h=12.6,
+        space_after=3.5,
     )
 
     pdf.section_heading(
@@ -466,9 +487,9 @@ def main() -> None:
             f"and user-clustered delta-method SEs for ratio metrics (AOV, CM/order). Verified on primary night orders/user with "
             f"{boot['n_boot']:,} genuine seeded resampling-with-replacement bootstrap draws (seed={boot['seed']}): "
             f"Bootstrap 95% CI [{boot['ci_low']:.4f}, {boot['ci_high']:.4f}] vs Welch [{exp_night['ci_low']:.4f}, {exp_night['ci_high']:.4f}].",
-            size=7.4,
-            leading=9.6,
-            space_after=3.0,
+            size=7.1,
+            leading=9.2,
+            space_after=2.5,
         )
 
     def fmt_em(fmt: str, v: float) -> str:
@@ -489,10 +510,10 @@ def main() -> None:
             for x in exp["metrics"]
         ],
         [168, 60, 60, 64, 54, 56, 46],
-        font_size=6.3,
-        row_h=10.8,
-        hdr_h=12.8,
-        space_after=4.5,
+        font_size=6.1,
+        row_h=10.3,
+        hdr_h=12.4,
+        space_after=3.5,
     )
 
     pdf.table(
@@ -510,10 +531,10 @@ def main() -> None:
             for w in nw
         ],
         [78, 72, 76, 56, 86, 62, 78],
-        font_size=6.4,
-        row_h=10.8,
-        hdr_h=12.8,
-        space_after=3.0,
+        font_size=6.2,
+        row_h=10.3,
+        hdr_h=12.4,
+        space_after=2.0,
     )
 
     # PAGE 3: CUSTOMER BEHAVIOUR + FORECAST + AI JUDGMENT

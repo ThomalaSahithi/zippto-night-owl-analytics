@@ -57,7 +57,23 @@ def main() -> None:
     with open(JSON_PATH) as f:
         expected = json.load(f)
 
-    with open(resolve_file("cost_sheet_fc6edd85.json", "cost_sheet.json")) as f:
+    try:
+        cost_sheet_path = resolve_file("cost_sheet_fc6edd85.json", "cost_sheet.json")
+        orders_path = resolve_file("orders_edc4f4fe.csv", "orders.csv")
+        stores_path = resolve_file("stores_1cb78671.csv", "stores.csv")
+        exp_path = resolve_file("experiment_assignment_93f293de.csv", "experiment_assignment.csv")
+        rider_path = resolve_file("cost_rider_by_hour_4f8ba651.csv", "cost_rider_by_hour.csv")
+    except FileNotFoundError as exc:
+        print(f"FAIL: Raw dataset unavailable ({exc})", file=sys.stderr)
+        print(
+            "Required files in public/assets/aistudio/ (or set ZIPPTO_DATA_DIR): "
+            "orders.csv, stores.csv, experiment_assignment.csv, cost_rider_by_hour.csv, cost_sheet.json",
+            file=sys.stderr,
+        )
+        print("See README.md 'Dataset Download & Extraction' for setup commands.", file=sys.stderr)
+        sys.exit(1)
+
+    with open(cost_sheet_path) as f:
         cs = json.load(f)
 
     conn = sqlite3.connect(":memory:")
@@ -73,7 +89,7 @@ def main() -> None:
         )
         """
     )
-    with open(resolve_file("orders_edc4f4fe.csv", "orders.csv"), newline="") as f:
+    with open(orders_path, newline="") as f:
         cur.executemany(
             "INSERT INTO raw_orders VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             [
@@ -88,21 +104,21 @@ def main() -> None:
         )
 
     cur.execute("CREATE TABLE stores (store_id TEXT PRIMARY KEY, city TEXT, night_enabled TEXT)")
-    with open(resolve_file("stores_1cb78671.csv", "stores.csv"), newline="") as f:
+    with open(stores_path, newline="") as f:
         cur.executemany(
             "INSERT INTO stores VALUES (?,?,?)",
             [(r["store_id"], r["city"], r["night_enabled"]) for r in csv.DictReader(f)],
         )
 
     cur.execute("CREATE TABLE experiment_assignment (customer_id TEXT PRIMARY KEY, experiment_group TEXT)")
-    with open(resolve_file("experiment_assignment_93f293de.csv", "experiment_assignment.csv"), newline="") as f:
+    with open(exp_path, newline="") as f:
         cur.executemany(
             "INSERT INTO experiment_assignment VALUES (?,?)",
             [(r["customer_id"], r["experiment_group"]) for r in csv.DictReader(f)],
         )
 
     cur.execute("CREATE TABLE cost_rider_by_hour (hour INTEGER PRIMARY KEY, rider_cost_per_order REAL)")
-    with open(resolve_file("cost_rider_by_hour_4f8ba651.csv", "cost_rider_by_hour.csv"), newline="") as f:
+    with open(rider_path, newline="") as f:
         cur.executemany(
             "INSERT INTO cost_rider_by_hour VALUES (?,?)",
             [(int(r["hour"]), float(r["rider_cost_per_order"])) for r in csv.DictReader(f)],
@@ -187,12 +203,16 @@ def main() -> None:
 
     # Additional store-night cost reconciliation check directly in SQLite
     sn_tot = cur.execute("SELECT COUNT(*), SUM(CASE WHEN night_orders = 0 THEN 1 ELSE 0 END), SUM(fixed_store_cost) FROM store_nights").fetchone()
-    print(f"  store_nights check: count={sn_tot[0]}, zero_order_nights={sn_tot[1]}, fixed_cost_total=INR {sn_tot[2]:,.2f}")
-    assert sn_tot[0] == meta["total_store_nights"]
-    assert abs(sn_tot[2] - meta["fixed_night_store_cost_total"]) < 1e-6
+    sn_ok = sn_tot[0] == meta["total_store_nights"] and abs(sn_tot[2] - meta["fixed_night_store_cost_total"]) < 1e-6
+    print(
+        f"  store_nights [{'PASS' if sn_ok else 'FAIL'}] count={sn_tot[0]}, zero_order_nights={sn_tot[1]}, fixed_cost_total=INR {sn_tot[2]:,.2f}"
+    )
+    if not sn_ok:
+        all_ok = False
 
     conn.close()
     if not all_ok:
+        print("VALIDATION FAILED: one or more checks did not match zipptoAnalytics.json", file=sys.stderr)
         sys.exit(1)
     print("ALL 12 SUBMITTED SQLITE QUERIES MATCH zipptoAnalytics.json (100% PASS)")
 

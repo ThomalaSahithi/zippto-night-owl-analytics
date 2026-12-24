@@ -7,7 +7,7 @@ import { useMemo, useState } from 'react';
 import { Menu, Download, MessageSquare } from 'lucide-react';
 import analyticsRaw from './data/zipptoAnalytics.json';
 import type { FilterState, PageId, ZipptoAnalytics } from './types/analytics';
-import { describeFilters, filterCube, triggerDownload } from './utils/dataEngine';
+import { filterCube, triggerDownload } from './utils/dataEngine';
 import { buildExecutiveReportMarkdown } from './data/reportExports';
 import { Sidebar } from './components/Sidebar';
 import { FilterBar } from './components/FilterBar';
@@ -112,15 +112,22 @@ export default function App() {
               onChange={setFilters}
               onReset={() => setFilters(DEFAULT_FILTERS)}
               filteredOrders={filteredOrderCount}
+              note={
+                activePage === 'ask'
+                  ? 'Filters apply to ad-hoc slice queries; curated answers state their own scope'
+                  : 'Applies to Overview, Unit Economics & Ask Data'
+              }
             />
           )}
 
           {!showFilterBar && (
-            <div className="text-xs text-slate-500 flex flex-wrap items-center justify-between gap-2 no-print">
+            <div className="text-xs text-slate-400 bg-[#0E1629]/60 border border-slate-800/70 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 no-print">
               <span>
                 Official full-dataset view · All 4 cities · {data.meta.raw_rows.toLocaleString('en-IN')} raw → {data.meta.delivered_all_16w.toLocaleString('en-IN')} delivered ({data.meta.delivered_since_launch.toLocaleString('en-IN')} since launch)
               </span>
-              <span className="font-mono text-slate-400">Active filter context: {describeFilters(filters)}</span>
+              <span className="text-slate-500">
+                Filters do not apply on this page · Active only on Overview, Unit Economics &amp; Ask the Data
+              </span>
             </div>
           )}
 
