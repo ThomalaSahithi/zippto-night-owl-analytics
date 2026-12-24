@@ -73,6 +73,8 @@ export interface BusinessQuestion {
   num: number;
   question: string;
   answer: string;
+  denominator: string;
+  filters_used: string;
   sql: string;
   interpretation: string;
   raw_value?: number;
@@ -203,6 +205,25 @@ export interface ZipptoAnalytics {
     assigned_users_total: number;
     assigned_control: number;
     assigned_treatment: number;
+    refunds_diff_band: number;
+    night_var_cm_per_order: number;
+    night_cm_per_order: number;
+    night_cm_total: number;
+    day_cm_per_order: number;
+    day_cm_total: number;
+    night_refund_rate_pct: number;
+    day_refund_rate_pct: number;
+    night_cm_ex_refund: number;
+    day_cm_ex_refund: number;
+    night_on_time_pct: number;
+    day_on_time_pct: number;
+    night_aov: number;
+    day_aov: number;
+    night_net_rev_po: number;
+    day_net_rev_po: number;
+    night_rider_po: number;
+    day_rider_po: number;
+    night_store_po: number;
   };
   data_quality: {
     steps: DataQualityStep[];
@@ -334,6 +355,15 @@ export interface ZipptoAnalytics {
       hi95: number | null;
     }>;
   };
+  daily_trend: Array<{
+    date: string;
+    week: number;
+    day_orders: number;
+    night_orders: number;
+    total_orders: number;
+    gmv: number;
+    net_gmv: number;
+  }>;
   cube: CubeRow[];
   hourly_cube: HourlyCubeRow[];
 }

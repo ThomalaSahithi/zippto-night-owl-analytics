@@ -194,7 +194,7 @@ export function DataQualityPage({ data }: DataQualityPageProps) {
             <div>
               <div className="font-semibold text-white mb-1">3. Refund Rows Carry Their Own Timestamp</div>
               <p className="text-slate-400">
-                All <span className="font-mono text-slate-200">10,005</span> <span className="font-mono">REFUNDED</span> rows (suffix <span className="font-mono">-R</span>, negative GMV) map 1-to-1 to a delivered order, but 4,303 of 10,005 have a refund timestamp in a <em>different</em> night/day band than the parent order. Joining on <span className="font-mono">base_order_id</span> attributes refunds correctly.
+                All <span className="font-mono text-slate-200">{formatNum(m.refund_rows)}</span> <span className="font-mono">REFUNDED</span> rows (suffix <span className="font-mono">-R</span>, negative GMV) map 1-to-1 to a delivered order, but {formatNum(m.refunds_diff_band)} of {formatNum(m.refund_rows)} have a refund timestamp in a <em>different</em> night/day band than the parent order. Joining on <span className="font-mono">base_order_id</span> attributes refunds correctly.
               </p>
             </div>
           </div>

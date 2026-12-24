@@ -30,6 +30,7 @@ npm run dev
 
 - `scripts/explore_data.py` — initial schema and anomaly profiler
 - `scripts/deep_check.py` — integrity, duplicate, timezone, and refund-link assertions
-- `scripts/build_analytics.py` — full ETL, SQLite SQL verification, ITT statistics, cohort analysis, and forecasting generator producing `src/data/zipptoAnalytics.json`
+- `scripts/build_analytics.py` — full ETL, SQLite SQL verification, ITT statistics, cohort analysis, and forecasting generator producing `src/data/zipptoAnalytics.json` (auto-resolves both hashed and plain CSV/JSON dataset filenames)
+- `sql/01_cleaning_pipeline.sql` & `sql/06_all_12_answers.sql` — standalone reproducible SQLite queries for the cleaning pipeline and all 12 business questions
 - `src/components/pages/` — 9 interactive dashboard views (Overview, Unit Economics, 12 Questions & SQL, Experiment Results, Customer Behaviour, Data Quality, Demand Forecast, CFO Memo & Reports, Ask the Data)
-- `src/data/reportExports.ts` — one-click downloads for Markdown reports, CFO memo, and reproducible SQL suite
+- `src/data/reportExports.ts` — one-click dynamic downloads for Markdown reports, CFO memo, and reproducible SQL suite

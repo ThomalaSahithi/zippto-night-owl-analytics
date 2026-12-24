@@ -127,30 +127,39 @@ def proportion_test(k_t, n_t, k_c, n_c):
         "n_treatment": n_t,
     }
 
-# Load cost config
-with open(f"{DATA_DIR}/cost_sheet_fc6edd85.json") as f:
+# Load cost config (supports both AI Studio hashed filenames and plain dataset filenames)
+def resolve_file(hashed_name, plain_name):
+    p1 = os.path.join(DATA_DIR, hashed_name)
+    if os.path.exists(p1):
+        return p1
+    p2 = os.path.join(DATA_DIR, plain_name)
+    if os.path.exists(p2):
+        return p2
+    raise FileNotFoundError(f"Could not find {hashed_name} or {plain_name} in {DATA_DIR}")
+
+with open(resolve_file("cost_sheet_fc6edd85.json", "cost_sheet.json")) as f:
     cost_sheet = json.load(f)
 GROSS_MARGIN = float(cost_sheet["gross_margin_on_goods"])
 PKG_COST = float(cost_sheet["packaging_cost_per_order"])
 NIGHT_STORE_COST = float(cost_sheet["night_store_cost_per_store_per_night_inr"])
 
 rider_cost_by_hour = {}
-with open(f"{DATA_DIR}/cost_rider_by_hour_4f8ba651.csv", newline="") as f:
+with open(resolve_file("cost_rider_by_hour_4f8ba651.csv", "cost_rider_by_hour.csv"), newline="") as f:
     for r in csv.DictReader(f):
         rider_cost_by_hour[int(r["hour"])] = float(r["rider_cost_per_order"])
 
 # Load dimensions
-with open(f"{DATA_DIR}/stores_1cb78671.csv", newline="") as f:
+with open(resolve_file("stores_1cb78671.csv", "stores.csv"), newline="") as f:
     stores_list = list(csv.DictReader(f))
 store_map = {s["store_id"]: {"city": s["city"], "night_enabled": s["night_enabled"] == "True"} for s in stores_list}
 night_enabled_stores = [s["store_id"] for s in stores_list if s["night_enabled"] == "True"]
 night_stores_by_city = Counter(s["city"] for s in stores_list if s["night_enabled"] == "True")
 
-with open(f"{DATA_DIR}/customers_27f8a912.csv", newline="") as f:
+with open(resolve_file("customers_27f8a912.csv", "customers.csv"), newline="") as f:
     customers_list = list(csv.DictReader(f))
 cust_map = {c["customer_id"]: c for c in customers_list}
 
-with open(f"{DATA_DIR}/experiment_assignment_93f293de.csv", newline="") as f:
+with open(resolve_file("experiment_assignment_93f293de.csv", "experiment_assignment.csv"), newline="") as f:
     exp_list = list(csv.DictReader(f))
 exp_map = {e["customer_id"]: e["experiment_group"] for e in exp_list}
 
@@ -187,7 +196,7 @@ sample_issues = {
 }
 first_by_oid = {}
 
-with open(f"{DATA_DIR}/orders_edc4f4fe.csv", newline="") as f:
+with open(resolve_file("orders_edc4f4fe.csv", "orders.csv"), newline="") as f:
     reader = csv.DictReader(f)
     for r in reader:
         raw_rows += 1
@@ -303,12 +312,16 @@ with open(f"{DATA_DIR}/orders_edc4f4fe.csv", newline="") as f:
 # Map refunds onto parent delivered orders
 refund_map = {}
 refund_rows = [r for r in clean_rows if r["status"] == "REFUNDED"]
+delivered_rows = [r for r in clean_rows if r["status"] == "DELIVERED"]
+cancelled_rows = [r for r in clean_rows if r["status"] == "CANCELLED"]
+delivered_band_map = {r["order_id"]: r["is_night"] for r in delivered_rows}
+refunds_diff_band = 0
 for rf in refund_rows:
     base_oid = rf["order_id"][:-2] if rf["order_id"].endswith("-R") else rf["order_id"]
     refund_map[base_oid] = refund_map.get(base_oid, 0.0) + abs(rf["gmv"])
-
-delivered_rows = [r for r in clean_rows if r["status"] == "DELIVERED"]
-cancelled_rows = [r for r in clean_rows if r["status"] == "CANCELLED"]
+    if base_oid in delivered_band_map and delivered_band_map[base_oid] != rf["is_night"]:
+        refunds_diff_band += 1
+print(f"Refunds whose own timestamp falls in a different night/day band than parent order: {refunds_diff_band}/{len(refund_rows)}")
 
 # Enrich delivered rows with refund, on_time, revenue, costs
 post_launch_dates = sorted({(LAUNCH_DATE + timedelta(days=i)).isoformat() for i in range(56)})
@@ -1191,9 +1204,9 @@ data_quality_steps = [
     },
     {
         "step": "5. Refund Transactions Separated",
-        "issue": "Negative GMV rows with status = REFUNDED and order_id suffix '-R' (timestamps differ from parent order on 4,303 rows)",
+        "issue": f"Negative GMV rows with status = REFUNDED and order_id suffix '-R' (timestamps differ in band from parent order on {refunds_diff_band:,} rows)",
         "records_affected": len(refund_rows),
-        "action": "Linked 10,005/10,005 refunds 1-to-1 to parent DELIVERED order via base order_id; excluded from order count to prevent double counting",
+        "action": f"Linked {len(refund_rows):,}/{len(refund_rows):,} refunds 1-to-1 to parent DELIVERED order via base order_id; excluded from order count to prevent double counting",
         "records_remaining": len(delivered_rows) + len(cancelled_rows),
         "severity": "critical",
     },
@@ -1232,24 +1245,28 @@ questions_12 = [
         "question": "How many delivered orders are there after cleaning (all 16 weeks)?",
         "answer": f"{q1_val:,} delivered orders",
         "raw_value": q1_val,
+        "denominator": f"{raw_rows:,} raw order rows (before dedup, test removal, refund separation, cancelled exclusion)",
+        "filters_used": "All 16 weeks (W1–W16: 3 Aug – 22 Nov 2026 IST) · status = DELIVERED · all 4 cities · all hours",
         "sql": "SELECT COUNT(*) AS delivered_orders\nFROM cleaned_orders\nWHERE status = 'DELIVERED';",
         "interpretation": f"From {raw_rows:,} raw rows, removing {dup_rows_removed:,} duplicates, {test_rows_removed_after_dedup:,} unique test orders, {len(refund_rows):,} separate refund rows, and {len(cancelled_rows):,} cancelled orders yields {q1_val:,} delivered orders across weeks 1–16 (3 Aug – 22 Nov 2026 IST).",
     },
     {
         "num": 2,
         "question": "What is the net GMV (GMV minus refunds) by city since launch? Rank the cities.",
-        "answer": "1. Bengaluru ₹31.11M · 2. Mumbai ₹28.14M · 3. Gurugram ₹15.14M · 4. Hyderabad ₹14.95M".replace(
-            "31.11M", f"{city_net_gmv_ranked[0]['net_gmv']/1e6:.2f}M"
-        ),
+        "answer": " · ".join([f"{r['rank']}. {r['city']} ₹{r['net_gmv']/1e6:.2f}M" for r in city_net_gmv_ranked]),
         "ranked_cities": city_net_gmv_ranked,
+        "denominator": f"{q3_row[1]:,} delivered orders since launch (GMV − linked refunds)",
+        "filters_used": "Since launch (created_at_ist >= 2026-09-28 00:00 IST) · status = DELIVERED · all hours",
         "sql": "SELECT o.city,\n       ROUND(SUM(o.gmv - COALESCE(r.refund_amt, 0)), 2) AS net_gmv\nFROM delivered_orders o\nLEFT JOIN refunds_by_order r ON o.order_id = r.base_order_id\nWHERE o.created_at_ist >= '2026-09-28 00:00:00'\nGROUP BY o.city\nORDER BY net_gmv DESC;",
-        "interpretation": f"Bengaluru leads net GMV since launch (₹{city_net_gmv_ranked[0]['net_gmv']:,.0f}), followed closely by Mumbai (₹{city_net_gmv_ranked[1]['net_gmv']:,.0f}), with Gurugram (₹{city_net_gmv_ranked[2]['net_gmv']:,.0f}) and Hyderabad (₹{city_net_gmv_ranked[3]['net_gmv']:,.0f}) roughly half the size of the top two markets.",
+        "interpretation": f"{city_net_gmv_ranked[0]['city']} leads net GMV since launch (₹{city_net_gmv_ranked[0]['net_gmv']:,.0f}), followed closely by {city_net_gmv_ranked[1]['city']} (₹{city_net_gmv_ranked[1]['net_gmv']:,.0f}), with {city_net_gmv_ranked[2]['city']} (₹{city_net_gmv_ranked[2]['net_gmv']:,.0f}) and {city_net_gmv_ranked[3]['city']} (₹{city_net_gmv_ranked[3]['net_gmv']:,.0f}) roughly half the size of the top two markets.",
     },
     {
         "num": 3,
         "question": "What share of orders since launch are night orders (%)?",
         "answer": f"{q3_row[2]:.2f}% ({q3_row[0]:,} of {q3_row[1]:,} orders)",
         "raw_value": q3_row[2],
+        "denominator": f"{q3_row[1]:,} delivered orders since launch",
+        "filters_used": "Since launch (W9–W16) · status = DELIVERED · Night = 00:00–03:59 IST",
         "sql": "SELECT ROUND(100.0 * SUM(CASE WHEN EXTRACT(HOUR FROM created_at_ist) BETWEEN 0 AND 3 THEN 1 ELSE 0 END) / COUNT(*), 2) AS night_share_pct\nFROM delivered_orders\nWHERE created_at_ist >= '2026-09-28 00:00:00';",
         "interpretation": f"Night orders (00:00–03:59 IST) account for {q3_row[2]:.2f}% of all {q3_row[1]:,} delivered orders over the 8 weeks since launch. Before converting UTC timestamps from legacy_pos, night share is severely distorted.",
     },
@@ -1257,6 +1274,8 @@ questions_12 = [
         "num": 4,
         "question": "What is the average order value (GMV) of night and of day orders since launch?",
         "answer": f"Night ₹{q4_map[1]['aov_gmv']:,.2f} · Day ₹{q4_map[0]['aov_gmv']:,.2f}",
+        "denominator": f"Night: {q4_map[1]['orders']:,} orders · Day: {q4_map[0]['orders']:,} orders",
+        "filters_used": "Since launch (W9–W16) · status = DELIVERED · gross GMV before refunds",
         "sql": "SELECT CASE WHEN is_night = 1 THEN 'Night' ELSE 'Day' END AS band,\n       ROUND(AVG(gmv), 2) AS avg_order_value_gmv\nFROM delivered_orders\nWHERE created_at_ist >= '2026-09-28 00:00:00'\nGROUP BY is_night;",
         "interpretation": f"Night baskets are ₹{q4_map[1]['aov_gmv'] - q4_map[0]['aov_gmv']:+,.2f} ({(q4_map[1]['aov_gmv']/q4_map[0]['aov_gmv']-1)*100:+.1f}%) versus day orders—crucial context because the 22% gross margin scales directly with GMV while rider cost is fixed per drop.",
     },
@@ -1264,6 +1283,8 @@ questions_12 = [
         "num": 5,
         "question": "What is the on-time % (delivered within promised minutes) for night and day orders since launch?",
         "answer": f"Night {q5_map[1]['on_time_pct']:.2f}% · Day {q5_map[0]['on_time_pct']:.2f}%",
+        "denominator": f"Night: {q5_map[1]['on_time_cnt']:,} / {q5_map[1]['total']:,} · Day: {q5_map[0]['on_time_cnt']:,} / {q5_map[0]['total']:,}",
+        "filters_used": "Since launch (W9–W16) · status = DELIVERED · delivered_minutes <= promised_minutes",
         "sql": "SELECT CASE WHEN is_night = 1 THEN 'Night' ELSE 'Day' END AS band,\n       ROUND(100.0 * AVG(CASE WHEN delivered_minutes <= promised_minutes THEN 1.0 ELSE 0.0 END), 2) AS on_time_pct\nFROM delivered_orders\nWHERE created_at_ist >= '2026-09-28 00:00:00'\nGROUP BY is_night;",
         "interpretation": f"Night on-time SLA is {q5_map[1]['on_time_pct']:.2f}% (avg {q5_map[1]['avg_minutes']:.1f} min) compared to {q5_map[0]['on_time_pct']:.2f}% (avg {q5_map[0]['avg_minutes']:.1f} min) during the day—a {q5_map[1]['on_time_pct']-q5_map[0]['on_time_pct']:+.2f} pp gap affecting service reliability.",
     },
@@ -1271,6 +1292,8 @@ questions_12 = [
         "num": 6,
         "question": "What is the contribution margin per order for night and day orders since launch (incl. zero-order store-nights)?",
         "answer": f"Night ₹{night_cm_per_order_incl_zeros:+,.2f} · Day ₹{day_cm_per_order:+,.2f}",
+        "denominator": f"Night: {night_orders_post:,} orders (incl. {all_store_nights} store-nights, {len(zero_order_store_nights)} empty) · Day: {day_orders_post:,} orders",
+        "filters_used": "Since launch (W9–W16) · Official cost_sheet.json formula: 22%*(GMV−disc)+fee − rider − ₹7 − night store cost",
         "sql": "WITH store_nights AS (\n  SELECT store_id, dt, COUNT(o.order_id) AS n_ord\n  FROM night_enabled_stores s CROSS JOIN post_launch_dates d\n  LEFT JOIN delivered_night_orders o USING (store_id, dt)\n  GROUP BY store_id, dt\n)\nSELECT band,\n       ROUND((SUM(net_revenue - rider_cost - 7.0) - COALESCE(fixed_store_cost, 0)) / COUNT(*), 2) AS cm_per_order\nFROM delivered_orders_since_launch\nGROUP BY band;",
         "interpretation": f"Night orders are {'MARGIN-NEGATIVE' if night_cm_per_order_incl_zeros < 0 else 'MARGIN-POSITIVE'} at ₹{night_cm_per_order_incl_zeros:+,.2f}/order (total ₹{night_cm_exact_all_sn:,.0f}), versus Day orders at ₹{day_cm_per_order:+,.2f}/order (total ₹{day_cm_total:,.0f}). Note: zero-order store-nights = {len(zero_order_store_nights)} of {all_store_nights}; variable CM before fixed store cost is ₹{night_var_cm_per_order:+,.2f}/order.",
     },
@@ -1278,6 +1301,8 @@ questions_12 = [
         "num": 7,
         "question": "Which city has the most negative contribution margin per night order?",
         "answer": f"{q7_full[0]['city']} (₹{q7_full[0]['cm_per_order']:+,.2f}/order)",
+        "denominator": f"{q7_full[0]['night_orders']:,} night orders across {q7_full[0]['night_stores']} night-enabled stores × 56 nights",
+        "filters_used": "Since launch (W9–W16) · status = DELIVERED · is_night = 1 (00:00–03:59 IST)",
         "sql": "SELECT c.city,\n       ROUND((SUM(o.net_revenue - o.rider_cost - 7.0) - c.night_stores * 56 * 2300.0) / COUNT(*), 2) AS night_cm_per_order\nFROM delivered_night_orders o\nJOIN city_night_stores c USING (city)\nWHERE o.created_at_ist >= '2026-09-28 00:00:00'\nGROUP BY c.city\nORDER BY night_cm_per_order ASC\nLIMIT 1;",
         "interpretation": f"{q7_full[0]['city']} loses ₹{abs(q7_full[0]['cm_per_order']):,.2f} per night order (total ₹{q7_full[0]['total_cm']:,.0f} across {q7_full[0]['night_orders']:,} orders), driven by fixed night store cost of ₹{q7_full[0]['store_cost_per_order']:,.2f}/order spread over low order density ({q7_full[0]['night_orders']/(q7_full[0]['night_stores']*56):.1f} orders/store-night).",
     },
@@ -1286,6 +1311,8 @@ questions_12 = [
         "question": "What is the night repeat rate (% of customers with 1+ night order who placed 2+)?",
         "answer": f"{q8_row[2]:.2f}% ({q8_row[1]:,} of {q8_row[0]:,} night buyers)",
         "raw_value": q8_row[2],
+        "denominator": f"{q8_row[0]:,} unique customers with ≥1 delivered night order since launch",
+        "filters_used": "Since launch (W9–W16) · status = DELIVERED · is_night = 1",
         "sql": "WITH cn AS (\n  SELECT customer_id, COUNT(*) AS n_night\n  FROM delivered_orders\n  WHERE created_at_ist >= '2026-09-28 00:00:00' AND is_night = 1\n  GROUP BY customer_id\n)\nSELECT ROUND(100.0 * SUM(CASE WHEN n_night >= 2 THEN 1 ELSE 0 END) / COUNT(*), 2) AS repeat_pct\nFROM cn;",
         "interpretation": f"Over half of night triers ({q8_row[2]:.2f}%) came back for a second night order within the first 8 weeks, showing meaningful repeat demand—though free-delivery incentives contributed to repeat frequency.",
     },
@@ -1293,6 +1320,8 @@ questions_12 = [
         "num": 9,
         "question": "What is the refund rate (refunded GMV as % of GMV) for night and day orders since launch?",
         "answer": f"Night {q9_map[1]['refund_rate_pct']:.2f}% · Day {q9_map[0]['refund_rate_pct']:.2f}%",
+        "denominator": f"Night GMV: ₹{q9_map[1]['gmv']:,.0f} · Day GMV: ₹{q9_map[0]['gmv']:,.0f}",
+        "filters_used": "Since launch (W9–W16) · Refunds linked by base_order_id to parent order's hour band",
         "sql": "SELECT CASE WHEN o.is_night = 1 THEN 'Night' ELSE 'Day' END AS band,\n       ROUND(100.0 * SUM(COALESCE(r.refund_amt, 0)) / SUM(o.gmv), 2) AS refund_rate_pct\nFROM delivered_orders o\nLEFT JOIN refunds_by_order r ON o.order_id = r.base_order_id\nWHERE o.created_at_ist >= '2026-09-28 00:00:00'\nGROUP BY o.is_night;",
         "interpretation": f"Night refund rate is {q9_map[1]['refund_rate_pct']:.2f}% (₹{q9_map[1]['refund_gmv']:,.0f} refunded on ₹{q9_map[1]['gmv']:,.0f} GMV) vs Day {q9_map[0]['refund_rate_pct']:.2f}%—a {q9_map[1]['refund_rate_pct'] - q9_map[0]['refund_rate_pct']:+.2f} pp gap likely tied to late-night stockouts or slower fulfillment.",
     },
@@ -1301,14 +1330,18 @@ questions_12 = [
         "question": "How many duplicate order rows did you remove?",
         "answer": f"{dup_rows_removed:,} duplicate rows",
         "raw_value": dup_rows_removed,
+        "denominator": f"{raw_rows:,} raw order rows vs {raw_rows - dup_rows_removed:,} unique order_ids",
+        "filters_used": "Raw orders.csv · Deduplicated on order_id after city & UTC→IST normalization",
         "sql": "SELECT COUNT(*) - COUNT(DISTINCT order_id) AS duplicate_rows_removed\nFROM raw_orders;",
-        "interpretation": f"Only {exact_raw_dups:,} were exact string duplicates; the remaining {dup_rows_removed - exact_raw_dups:,} were disguised by city spelling variants or UTC vs IST formatting. All 3,702 pairs had 0 field mismatches after normalization ({dup_non_test_rows:,} non-test, {dup_test_rows:,} test).",
+        "interpretation": f"Only {exact_raw_dups:,} were exact string duplicates; the remaining {dup_rows_removed - exact_raw_dups:,} were disguised by city spelling variants or UTC vs IST formatting. All {dup_rows_removed:,} pairs had 0 field mismatches after normalization ({dup_non_test_rows:,} non-test, {dup_test_rows:,} test).",
     },
     {
         "num": 11,
         "question": "How many raw rows have timestamps stamped in UTC?",
-        "answer": f"{raw_utc_rows:,} raw rows (30.04%)",
+        "answer": f"{raw_utc_rows:,} raw rows ({100.0 * raw_utc_rows / raw_rows:.2f}%)",
         "raw_value": raw_utc_rows,
+        "denominator": f"{raw_rows:,} raw order rows",
+        "filters_used": "Raw orders.csv · source_system = 'legacy_pos' OR created_at ending in 'Z'",
         "sql": "SELECT COUNT(*) AS utc_raw_rows\nFROM raw_orders\nWHERE source_system = 'legacy_pos' OR created_at LIKE '%Z';",
         "interpretation": f"100% of legacy_pos rows ({raw_utc_rows:,}) carry ISO UTC timestamps ending in 'Z', while 100% of app rows ({raw_rows - raw_utc_rows:,}) are local IST. Converting UTC→IST shifted {utc_flipped_to_night:,} delivered orders into the night window and {utc_flipped_to_day:,} out of it.",
     },
@@ -1316,12 +1349,37 @@ questions_12 = [
         "num": 12,
         "question": "Experiment: night orders per assigned user in free-delivery vs control since launch, and % lift.",
         "answer": f"Free Delivery {q12_map['free_delivery']['orders_per_user']:.4f} vs Control {q12_map['control']['orders_per_user']:.4f} ({q12_lift*100:+.2f}% lift)",
+        "denominator": f"Treatment: {q12_map['free_delivery']['assigned_users']:,} assigned users · Control: {q12_map['control']['assigned_users']:,} assigned users (ITT)",
+        "filters_used": "All 42,000 assigned users (experiment_assignment.csv) · Since launch (W9–W16) · delivered night orders",
         "sql": "SELECT ea.experiment_group,\n       COUNT(DISTINCT ea.customer_id) AS assigned_users,\n       COUNT(o.order_id) AS night_orders,\n       ROUND(1.0 * COUNT(o.order_id) / COUNT(DISTINCT ea.customer_id), 4) AS night_orders_per_user\nFROM experiment_assignment ea\nLEFT JOIN delivered_orders o\n  ON ea.customer_id = o.customer_id\n AND o.created_at_ist >= '2026-09-28 00:00:00'\n AND o.is_night = 1\nGROUP BY ea.experiment_group;",
-        "interpretation": f"Intention-to-treat across all 42,000 assigned users shows free delivery drove {q12_map['free_delivery']['night_orders'] - q12_map['control']['night_orders']:,} extra raw night orders (+{q12_lift*100:.2f}% lift, 95% CI [{exp_metrics[2][3]['lift_ci_low']:+.1f}%, {exp_metrics[2][3]['lift_ci_high']:+.1f}%], p < 0.0001). See Experiment Results for novelty decay and incremental margin impact.",
+        "interpretation": f"Intention-to-treat across all {n_tot:,} assigned users shows free delivery drove {q12_map['free_delivery']['night_orders'] - q12_map['control']['night_orders']:,} extra raw night orders (+{q12_lift*100:.2f}% lift, 95% CI [{exp_metrics[2][3]['lift_ci_low']:+.1f}%, {exp_metrics[2][3]['lift_ci_high']:+.1f}%], p < 0.0001). See Experiment Results for novelty decay and incremental margin impact.",
     },
 ]
-# Fix Q2 answer string cleanly with exact values!
-questions_12[1]["answer"] = " · ".join([f"{r['rank']}. {r['city']} ₹{r['net_gmv']/1e6:.2f}M" for r in city_net_gmv_ranked])
+
+# Build compact 112-day daily trend (all 16 weeks) for Orders by Date & Week chart!
+daily_agg = defaultdict(lambda: [0, 0, 0.0, 0.0]) # [day_orders, night_orders, gmv, refunds]
+for r in delivered_rows:
+    da = daily_agg[r["order_date"]]
+    if r["is_night"]:
+        da[1] += 1
+    else:
+        da[0] += 1
+    da[2] += r["gmv"]
+    da[3] += r["refund_gmv"]
+
+daily_trend = []
+for dt_str in sorted(daily_agg.keys()):
+    d_obj = date.fromisoformat(dt_str)
+    da = daily_agg[dt_str]
+    daily_trend.append({
+        "date": dt_str,
+        "week": week_num_for(d_obj),
+        "day_orders": da[0],
+        "night_orders": da[1],
+        "total_orders": da[0] + da[1],
+        "gmv": round(da[2], 2),
+        "net_gmv": round(da[2] - da[3], 2),
+    })
 
 # Build final JSON payload
 os.makedirs("src/data", exist_ok=True)
@@ -1359,6 +1417,25 @@ payload = {
         "assigned_users_total": len(exp_list),
         "assigned_control": len(ctrl_ids),
         "assigned_treatment": len(trt_ids),
+        "refunds_diff_band": refunds_diff_band,
+        "night_var_cm_per_order": round(night_var_cm_per_order, 2),
+        "night_cm_per_order": round(night_cm_per_order_incl_zeros, 2),
+        "night_cm_total": round(night_cm_exact_all_sn, 2),
+        "day_cm_per_order": round(day_cm_per_order, 2),
+        "day_cm_total": round(day_cm_total, 2),
+        "night_refund_rate_pct": q9_map[1]["refund_rate_pct"],
+        "day_refund_rate_pct": q9_map[0]["refund_rate_pct"],
+        "night_cm_ex_refund": q6_map[1]["cm_ex_refund"],
+        "day_cm_ex_refund": q6_map[0]["cm_ex_refund"],
+        "night_on_time_pct": q5_map[1]["on_time_pct"],
+        "day_on_time_pct": q5_map[0]["on_time_pct"],
+        "night_aov": q4_map[1]["aov_gmv"],
+        "day_aov": q4_map[0]["aov_gmv"],
+        "night_net_rev_po": q6_map[1]["net_rev"],
+        "day_net_rev_po": q6_map[0]["net_rev"],
+        "night_rider_po": q6_map[1]["rider"],
+        "day_rider_po": q6_map[0]["rider"],
+        "night_store_po": q6_map[1]["store_alloc"],
     },
     "data_quality": {
         "steps": data_quality_steps,
@@ -1442,6 +1519,7 @@ payload = {
         "daily": forecast_daily,
         "weekly": forecast_weekly,
     },
+    "daily_trend": daily_trend,
     "cube": cube,
     "hourly_cube": hourly_cube,
 }
@@ -1449,5 +1527,79 @@ payload = {
 with open("src/data/zipptoAnalytics.json", "w") as f:
     json.dump(payload, f)
 
+# Write standalone reproducible SQL files inside sql/ so the GitHub repo contains executable queries!
+os.makedirs("sql", exist_ok=True)
+with open("sql/06_all_12_answers.sql", "w") as f:
+    f.write("-- Zippto Night Owl: Reproducible SQL for All 12 Business Questions\n")
+    f.write(f"-- Generated from orders.csv ({raw_rows:,} raw -> {len(delivered_rows):,} delivered)\n")
+    f.write("-- Night = 00:00-03:59 IST | Since launch = 2026-09-28 00:00:00 IST\n\n")
+    for q in questions_12:
+        f.write(f"-- Q{q['num']}: {q['question']}\n")
+        f.write(f"-- Answer: {q['answer']}\n")
+        f.write(f"-- Denominator: {q['denominator']}\n")
+        f.write(f"{q['sql']}\n\n")
+
+with open("sql/01_cleaning_pipeline.sql", "w") as f:
+    f.write("""-- Zippto Night Owl: Data Cleaning & Normalization Views (SQLite / DuckDB / ANSI)
+CREATE VIEW normalized_orders AS
+SELECT
+  order_id,
+  customer_id,
+  store_id,
+  rider_id,
+  CASE LOWER(TRIM(city))
+    WHEN 'bengaluru' THEN 'Bengaluru'
+    WHEN 'bangalore' THEN 'Bengaluru'
+    WHEN 'blr'       THEN 'Bengaluru'
+    WHEN 'mumbai'    THEN 'Mumbai'
+    WHEN 'bombay'    THEN 'Mumbai'
+    WHEN 'gurugram'  THEN 'Gurugram'
+    WHEN 'gurgaon'   THEN 'Gurugram'
+    WHEN 'hyderabad' THEN 'Hyderabad'
+    WHEN 'hyd'       THEN 'Hyderabad'
+  END AS city,
+  CASE
+    WHEN source_system = 'legacy_pos' OR created_at LIKE '%Z'
+      THEN datetime(REPLACE(created_at, 'Z', ''), '+5 hours', '+30 minutes')
+    ELSE created_at
+  END AS created_at_ist,
+  source_system,
+  status,
+  gmv,
+  discount,
+  delivery_fee,
+  promo_code,
+  promised_minutes,
+  delivered_minutes,
+  is_test
+FROM raw_orders;
+
+CREATE VIEW cleaned_orders AS
+WITH deduped AS (
+  SELECT *, ROW_NUMBER() OVER (PARTITION BY order_id ORDER BY created_at_ist) AS rn
+  FROM normalized_orders
+)
+SELECT * FROM deduped WHERE rn = 1 AND is_test = 'False';
+
+CREATE VIEW refunds_by_order AS
+SELECT REPLACE(order_id, '-R', '') AS base_order_id,
+       SUM(ABS(gmv)) AS refund_amt
+FROM cleaned_orders
+WHERE status = 'REFUNDED'
+GROUP BY REPLACE(order_id, '-R', '');
+
+CREATE VIEW delivered_orders AS
+SELECT o.*,
+       COALESCE(r.refund_amt, 0.0) AS refund_gmv,
+       o.gmv - COALESCE(r.refund_amt, 0.0) AS net_gmv,
+       CASE WHEN CAST(strftime('%H', o.created_at_ist) AS INTEGER) BETWEEN 0 AND 3 THEN 1 ELSE 0 END AS is_night,
+       CASE WHEN o.delivered_minutes <= o.promised_minutes THEN 1 ELSE 0 END AS on_time,
+       0.22 * (o.gmv - o.discount) + o.delivery_fee AS net_revenue
+FROM cleaned_orders o
+LEFT JOIN refunds_by_order r ON o.order_id = r.base_order_id
+WHERE o.status = 'DELIVERED';
+""")
+
 size_kb = os.path.getsize("src/data/zipptoAnalytics.json") / 1024
-print(f"\nWrote src/data/zipptoAnalytics.json ({size_kb:.1f} KB), cube rows={len(cube)}, hourly rows={len(hourly_cube)}")
+print(f"\nWrote src/data/zipptoAnalytics.json ({size_kb:.1f} KB), daily_trend={len(daily_trend)}, cube={len(cube)}, hourly={len(hourly_cube)}")
+print("Wrote sql/01_cleaning_pipeline.sql and sql/06_all_12_answers.sql")

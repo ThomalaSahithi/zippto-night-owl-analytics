@@ -23,14 +23,16 @@ import {
 } from '../../utils/dataEngine';
 import { KpiCard } from '../KpiCard';
 import { ChartTooltip } from '../ChartTooltip';
+import { EmptyState } from '../EmptyState';
 
 interface UnitEconomicsPageProps {
   data: ZipptoAnalytics;
   filters: FilterState;
   filteredRows: CubeRow[];
+  onResetFilters?: () => void;
 }
 
-export function UnitEconomicsPage({ data, filters, filteredRows }: UnitEconomicsPageProps) {
+export function UnitEconomicsPage({ data, filters, filteredRows, onResetFilters }: UnitEconomicsPageProps) {
   const [refundAdjusted, setRefundAdjusted] = useState(false);
   const [storeSort, setStoreSort] = useState<'cm_asc' | 'orders_desc' | 'city'>('cm_asc');
 
@@ -186,8 +188,18 @@ export function UnitEconomicsPage({ data, filters, filteredRows }: UnitEconomics
         </div>
       </div>
 
-      {/* KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3.5">
+      {/* Empty State guard */}
+      {agg.orders === 0 ? (
+        <EmptyState
+          title="No delivered orders in this slice"
+          description="Select a different city, week, hour band, or experiment group to inspect the GMV-to-contribution-margin waterfall."
+          actionLabel={onResetFilters ? 'Reset Filters' : undefined}
+          onAction={onResetFilters}
+        />
+      ) : (
+        <>
+          {/* KPI Strip */}
+          <div className="grid grid-cols-2 lg:grid-cols-5 gap-3.5">
         <KpiCard label="Total GMV" value={formatINRCompact(agg.gmv)} subtext={`AOV ${formatINR(agg.aov, 2)}`} />
         <KpiCard label="Net Revenue" value={formatINRCompact(agg.netRevenue)} subtext={`${formatINR(waterfallData.effRevPo, 2)} / order`} tone="accent" />
         <KpiCard label="Rider + Packaging" value={formatINRCompact(agg.riderCost + agg.pkgCost)} subtext={`${formatINR(waterfallData.riderPo + waterfallData.pkgPo, 2)} / order`} />
@@ -408,6 +420,8 @@ export function UnitEconomicsPage({ data, filters, filteredRows }: UnitEconomics
           </table>
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 }

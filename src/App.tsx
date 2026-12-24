@@ -130,10 +130,16 @@ export default function App() {
               filters={filters}
               filteredRows={filteredRows}
               onNavigate={setActivePage}
+              onResetFilters={() => setFilters(DEFAULT_FILTERS)}
             />
           )}
           {activePage === 'economics' && (
-            <UnitEconomicsPage data={data} filters={filters} filteredRows={filteredRows} />
+            <UnitEconomicsPage
+              data={data}
+              filters={filters}
+              filteredRows={filteredRows}
+              onResetFilters={() => setFilters(DEFAULT_FILTERS)}
+            />
           )}
           {activePage === 'questions' && <QuestionsPage data={data} />}
           {activePage === 'experiment' && <ExperimentPage data={data} />}

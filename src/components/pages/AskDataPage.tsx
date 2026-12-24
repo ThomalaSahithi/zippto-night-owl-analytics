@@ -55,10 +55,14 @@ function answerQuestion(
   if (/(loses|worst|most negative|least profitable).*city|city.*(loses|worst|negative|money)/.test(q)) {
     const worst = data.city_breakeven[0];
     const second = data.city_breakeven[1];
+    const totalNeg = data.city_breakeven.reduce((s, c) => s + Math.min(0, c.total_cm), 0);
+    const top2Share = totalNeg !== 0 ? ((Math.min(0, worst.total_cm) + Math.min(0, second.total_cm)) / totalNeg) * 100 : 0;
+    const avgBe = ((worst.breakeven_orders_per_store_night ?? 47) + (second.breakeven_orders_per_store_night ?? 47)) / 2;
+    const avgDens = (worst.avg_orders_per_store_night + second.avg_orders_per_store_night) / 2;
     return {
       question: rawQuery,
       headline: `${worst.city}: ${formatINR(worst.cm_per_order, 2, true)} / night order`,
-      explanation: `${worst.city} has the most negative contribution margin per night order (${formatINR(worst.cm_per_order, 2, true)}, total ${formatINR(worst.total_cm, 0, true)} across ${formatNum(worst.night_orders)} orders), slightly worse per order than ${second.city} (${formatINR(second.cm_per_order, 2, true)}, total ${formatINR(second.total_cm, 0, true)}). Both suffer from low density (~23 orders/store-night vs ~47 breakeven), driving 83.8% of total night losses.`,
+      explanation: `${worst.city} has the most negative contribution margin per night order (${formatINR(worst.cm_per_order, 2, true)}, total ${formatINR(worst.total_cm, 0, true)} across ${formatNum(worst.night_orders)} orders), slightly worse per order than ${second.city} (${formatINR(second.cm_per_order, 2, true)}, total ${formatINR(second.total_cm, 0, true)}). Both suffer from low density (~${avgDens.toFixed(0)} orders/store-night vs ~${avgBe.toFixed(0)} breakeven), driving ${top2Share.toFixed(1)}% of total night losses.`,
       filtersApplied: 'Official full-dataset baseline · Since launch (W9–W16) · Night (00–04 IST)',
       sql: data.questions_12[6].sql,
       inScope: true,
@@ -70,11 +74,14 @@ function answerQuestion(
     const nw = data.experiment.novelty_weekly;
     const w9 = nw[0];
     const w16 = nw[nw.length - 1];
+    const ctrlVals = nw.map((w) => w.control_night_per_user);
+    const ctrlMin = Math.min(...ctrlVals);
+    const ctrlMax = Math.max(...ctrlVals);
     return {
       question: rawQuery,
-      headline: `Lift decayed from +${w9.lift_pct.toFixed(2)}% (W9) to ${w16.lift_pct.toFixed(2)}% (W16)`,
-      explanation: `Weekly ITT lift of Free Delivery vs Control fell monotonically across the 8 weeks: W9 +${w9.lift_pct.toFixed(1)}% → W10 +${nw[1].lift_pct.toFixed(1)}% → W11 +${nw[2].lift_pct.toFixed(1)}% → W12 +${nw[3].lift_pct.toFixed(1)}% → W13 +${nw[4].lift_pct.toFixed(1)}% → W14 +${nw[5].lift_pct.toFixed(1)}% → W15 +${nw[6].lift_pct.toFixed(1)}% → W16 ${w16.lift_pct.toFixed(2)}% (95% CI [${w16.lift_ci_low}%, ${w16.lift_ci_high}%]). Control stayed steady at 0.079–0.084 night orders/user.`,
-      filtersApplied: 'All 42,000 assigned users (ITT) · Weeks 9–16 · Night (00–04 IST)',
+      headline: `Lift decayed from ${formatPct(w9.lift_pct, 2, true)} (W${w9.week}) to ${formatPct(w16.lift_pct, 2, true)} (W${w16.week})`,
+      explanation: `Weekly ITT lift of Free Delivery vs Control fell across the ${nw.length} weeks: ${nw.map((w) => `W${w.week} ${formatPct(w.lift_pct, 1, true)}`).join(' → ')} (W${w16.week} 95% CI [${w16.lift_ci_low.toFixed(1)}%, ${w16.lift_ci_high.toFixed(1)}%]). Control stayed steady at ${ctrlMin.toFixed(3)}–${ctrlMax.toFixed(3)} night orders/user.`,
+      filtersApplied: `All ${formatNum(data.meta.assigned_users_total)} assigned users (ITT) · Weeks 9–16 · Night (00–04 IST)`,
       sql: `SELECT week_num, experiment_group,\n       COUNT(o.order_id) * 1.0 / COUNT(DISTINCT ea.customer_id) AS night_orders_per_user\nFROM experiment_assignment ea\nLEFT JOIN delivered_orders o ON ea.customer_id = o.customer_id AND o.is_night = 1\nWHERE o.week_num BETWEEN 9 AND 16\nGROUP BY week_num, experiment_group;`,
       inScope: true,
     };
@@ -84,11 +91,12 @@ function answerQuestion(
   if (/(free delivery|experiment|lift|control|treatment|waiv|a\/b)/.test(q)) {
     const m = data.experiment.metrics.find((x) => x.key === 'night_orders_per_user')!;
     const cm = data.experiment.metrics.find((x) => x.key === 'cm_per_user')!;
+    const wLast = data.experiment.novelty_weekly[data.experiment.novelty_weekly.length - 1];
     return {
       question: rawQuery,
-      headline: `+${(m.lift_pct ?? 0).toFixed(2)}% night orders lift · ${formatINR(cm.diff, 2, true)} CM / user`,
-      explanation: `Pooled over W9–W16 (ITT across 42,000 users), Free Delivery drove ${m.treatment.toFixed(4)} vs ${m.control.toFixed(4)} night orders/user (+${(m.lift_pct ?? 0).toFixed(2)}%, p < 0.0001). However, it reduced contribution margin per assigned user by ${formatINR(Math.abs(cm.diff), 2)} (−4.34%, p < 0.0001) and its weekly lift vanished by Week 16 (−0.03%).`,
-      filtersApplied: 'All 42,000 assigned users (ITT) · Since launch (W9–W16)',
+      headline: `${formatPct(m.lift_pct ?? 0, 2, true)} night orders lift · ${formatINR(cm.diff, 2, true)} CM / user`,
+      explanation: `Pooled over W9–W16 (ITT across ${formatNum(data.meta.assigned_users_total)} users), Free Delivery drove ${m.treatment.toFixed(4)} vs ${m.control.toFixed(4)} night orders/user (${formatPct(m.lift_pct ?? 0, 2, true)}, p ${m.p_value < 0.0001 ? '< 0.0001' : `= ${m.p_value.toFixed(4)}`}). However, it reduced contribution margin per assigned user by ${formatINR(Math.abs(cm.diff), 2)} (${formatPct(cm.lift_pct ?? 0, 2, true)}, p ${cm.p_value < 0.0001 ? '< 0.0001' : `= ${cm.p_value.toFixed(4)}`}) and its weekly lift vanished by Week ${wLast.week} (${formatPct(wLast.lift_pct, 2, true)}).`,
+      filtersApplied: `All ${formatNum(data.meta.assigned_users_total)} assigned users (ITT) · Since launch (W9–W16)`,
       sql: data.questions_12[11].sql,
       inScope: true,
     };
@@ -96,11 +104,24 @@ function answerQuestion(
 
   // Restore ₹25 fee scenario
   if (/(restore|25|fee|scenario|profit|stop.*free)/.test(q)) {
+    const cityStats = [...data.city_breakeven]
+      .sort((a, b) => b.cm_per_order - a.cm_per_order)
+      .map((cb) => {
+        const postNight = data.cube.filter((r) => r.w >= 9 && r.n === 1 && r.c === cb.city);
+        const ctrl = summarize(postNight.filter((r) => r.eg === 'control'));
+        const free = summarize(postNight.filter((r) => r.eg === 'free_delivery'));
+        const all = summarize(postNight);
+        const avgCtrlFee = ctrl.orders > 0 ? ctrl.deliveryFees / ctrl.orders : 25;
+        const waived = Math.max(0, free.orders * avgCtrlFee - free.deliveryFees);
+        return { city: cb.city, ctrlCmPo: ctrl.cmPerOrder, fullFeeTotal: all.cm + waived };
+      });
+    const prof = cityStats.filter((c) => c.fullFeeTotal >= 0);
+    const loss = cityStats.filter((c) => c.fullFeeTotal < 0);
+    const fmtL = (v: number) => `${v >= 0 ? '+' : '−'}₹${(Math.abs(v) / 1e5).toFixed(2)}L`;
     return {
       question: rawQuery,
-      headline: 'Bengaluru (+₹1.16L) & Mumbai (+₹0.38L) flip profitable',
-      explanation:
-        'In the Control arm (already paying the ₹25 night delivery fee), Bengaluru earns +₹10.58/order and Mumbai earns +₹4.31/order. Restoring ₹25 across all night orders (constant-volume lower bound) flips Bengaluru to +₹1,15,659 and Mumbai to +₹38,228 over 8 weeks—while Gurugram (−₹1.94L) and Hyderabad (−₹1.98L) still lose cash unless dark stores are consolidated from 4 → 2 per city.',
+      headline: prof.map((c) => `${c.city} (${fmtL(c.fullFeeTotal)})`).join(' & ') + ' flip profitable',
+      explanation: `In the Control arm (already paying the ₹25 night delivery fee), ${prof.map((c) => `${c.city} earns ${formatINR(c.ctrlCmPo, 2, true)}/order`).join(' and ')}. Restoring ₹25 across all night orders (constant-volume lower bound) flips ${prof.map((c) => `${c.city} to ${formatINR(c.fullFeeTotal, 0, true)}`).join(' and ')} over 8 weeks—while ${loss.map((c) => `${c.city} (${fmtL(c.fullFeeTotal)})`).join(' and ')} still lose cash unless dark stores are consolidated from 4 → 2 per city.`,
       filtersApplied: 'Since launch (W9–W16) · Night (00–04 IST) · Control vs Free Delivery',
       sql: `SELECT city, experiment_group,\n       ROUND(AVG(cm), 2) AS cm_per_order,\n       ROUND(SUM(cm), 2) AS total_cm\nFROM delivered_orders\nWHERE is_since_launch = 1 AND is_night = 1\nGROUP BY city, experiment_group;`,
       inScope: true,
@@ -136,7 +157,7 @@ function answerQuestion(
       question: rawQuery,
       headline: `No day spillover: ${night.post_day_orders_per_cust.toFixed(2)} vs ${dayOnly.post_day_orders_per_cust.toFixed(2)} day orders`,
       explanation: `Observationally, Night users (${formatNum(night.customers)} customers) placed ${night.post_day_orders_per_cust.toFixed(2)} post-launch day orders vs ${dayOnly.post_day_orders_per_cust.toFixed(2)} for Day-Only active users (pre-launch baseline: ${night.pre_day_orders_per_cust.toFixed(2)} vs ${dayOnly.pre_day_orders_per_cust.toFixed(2)}). However, night users DO have an ${formatPct(data.customers.night_repeat_rate_pct, 2)} night repeat rate and higher total orders (${night.post_total_orders_per_cust.toFixed(2)} vs ${dayOnly.post_total_orders_per_cust.toFixed(2)}), meaning night orders appear mostly incremental rather than cannibalizing day demand.`,
-      filtersApplied: 'All 42,000 customers · Observational pre vs post comparison (non-causal)',
+      filtersApplied: `All ${formatNum(data.meta.assigned_users_total)} customers · Observational pre vs post comparison (non-causal)`,
       sql: `SELECT CASE WHEN night_orders > 0 THEN 'Night Users' ELSE 'Day-Only' END AS seg,\n       AVG(post_day_orders) AS post_day, AVG(pre_day_orders) AS pre_day\nFROM customer_summary\nWHERE post_total_orders > 0\nGROUP BY seg;`,
       inScope: true,
     };
@@ -158,13 +179,18 @@ function answerQuestion(
   // Forecast / trend
   if (/(forecast|predict|next 4|future|w17|w20|night.*trend)/.test(q)) {
     const w = data.forecast.weekly.filter((x) => x.is_forecast);
+    const actualW = data.forecast.weekly.filter((x) => !x.is_forecast);
+    const recentRunRate =
+      actualW.length >= 2
+        ? Math.round(((actualW[actualW.length - 1].actual ?? 0) + (actualW[actualW.length - 2].actual ?? 0)) / 2)
+        : 0;
     const total = w.reduce((s, x) => s + (x.forecast ?? 0), 0);
     return {
       question: rawQuery,
       headline: `~${formatNum(total)} projected night orders over W17–W20`,
-      explanation: `Linear trend + day-of-week model projects ${w.map((x) => `${x.week}: ${formatNum(x.forecast ?? 0)}`).join(', ')} (slope ${data.forecast.slope_per_week.toFixed(1)} orders/week). Caveat: naive seasonal lag-7 outperformed trend extrapolation on the 14-day holdout (MAPE 3.47% vs 4.61%), so steady-state demand is likely closer to the flat W15–W16 run-rate (~3,540/week).`,
-      filtersApplied: '56 daily post-launch nights (28 Sep – 22 Nov 2026 IST)',
-      sql: `-- OLS Trend + Day-of-Week model on daily_night_orders (n = 56)\n-- Chronological holdout: W9–W14 train, W15–W16 test (MAE 23.6 vs naive 17.2)`,
+      explanation: `Linear trend + day-of-week model projects ${w.map((x) => `${x.week}: ${formatNum(x.forecast ?? 0)}`).join(', ')} (slope ${data.forecast.slope_per_week.toFixed(1)} orders/week). Caveat: naive seasonal lag-7 outperformed trend extrapolation on the 14-day holdout (MAPE ${data.forecast.validation.naive_mape.toFixed(2)}% vs ${data.forecast.validation.mape.toFixed(2)}%), so steady-state demand is likely closer to the flat W15–W16 run-rate (~${formatNum(recentRunRate)}/week).`,
+      filtersApplied: `${data.meta.post_launch_nights} daily post-launch nights (28 Sep – 22 Nov 2026 IST)`,
+      sql: `-- OLS Trend + Day-of-Week model on daily_night_orders (n = ${data.meta.post_launch_nights})\n-- Chronological holdout: ${data.forecast.validation.train_window} train, ${data.forecast.validation.test_window} test (MAE ${data.forecast.validation.mae.toFixed(1)} vs naive ${data.forecast.validation.naive_mae.toFixed(1)})`,
       inScope: true,
     };
   }
