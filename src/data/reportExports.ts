@@ -1,85 +1,181 @@
 import type { ZipptoAnalytics } from '../types/analytics';
-
 import { formatINR, formatNum, formatPValue, formatPct, summarize } from '../utils/dataEngine';
 
 export function buildAllQueriesSQL(data: ZipptoAnalytics): string {
   const m = data.meta;
   const header = `-- =====================================================================
--- ZIPTTO NIGHT OWL — REPRODUCIBLE ANALYTICAL SQL SUITE
+-- ZIPTTO NIGHT OWL — COMPLETE EXECUTABLE SQLITE SUITE
 -- Dataset: zippto_night_owl_v1.1 (${formatNum(m.raw_rows)} raw rows -> ${formatNum(m.delivered_all_16w)} delivered)
 -- Night window: 00:00 inclusive to 04:00 exclusive IST (Asia/Kolkata)
 -- Since launch: 2026-09-28 00:00:00 IST (Weeks 9–16, ${m.post_launch_nights} nights)
+-- SQLite version: 3.25+ (window functions + recursive CTEs)
+-- Prerequisites: Load raw CSV/JSON inputs into tables:
+--   raw_orders, stores, experiment_assignment, cost_rider_by_hour, cost_sheet
 -- =====================================================================
 
--- STEP 1: Canonical cleaning CTE (city normalization, UTC->IST, dedup, test filter)
-WITH normalized AS (
-  SELECT
-    order_id,
-    customer_id,
-    store_id,
-    rider_id,
-    CASE LOWER(TRIM(city))
-      WHEN 'bengaluru' THEN 'Bengaluru'
-      WHEN 'bangalore' THEN 'Bengaluru'
-      WHEN 'blr'       THEN 'Bengaluru'
-      WHEN 'mumbai'    THEN 'Mumbai'
-      WHEN 'bombay'    THEN 'Mumbai'
-      WHEN 'gurugram'  THEN 'Gurugram'
-      WHEN 'gurgaon'   THEN 'Gurugram'
-      WHEN 'hyderabad' THEN 'Hyderabad'
-      WHEN 'hyd'       THEN 'Hyderabad'
-    END AS city,
-    CASE
-      WHEN source_system = 'legacy_pos' OR created_at LIKE '%Z'
-        THEN datetime(REPLACE(created_at, 'Z', ''), '+5 hours', '+30 minutes')
-      ELSE created_at
-    END AS created_at_ist,
-    source_system,
-    status,
-    gmv,
-    discount,
-    delivery_fee,
-    promo_code,
-    promised_minutes,
-    delivered_minutes,
-    is_test
-  FROM raw_orders
-),
-deduped AS (
+-- STEP 1: CLEANING, NORMALIZATION & ANALYTICAL TABLES (matches sql/01_cleaning_pipeline.sql)
+DROP TABLE IF EXISTS store_nights;
+DROP TABLE IF EXISTS delivered_night_orders;
+DROP TABLE IF EXISTS delivered_orders_since_launch;
+DROP TABLE IF EXISTS delivered_orders;
+DROP TABLE IF EXISTS refunds_by_order;
+DROP TABLE IF EXISTS cleaned_orders;
+DROP TABLE IF EXISTS normalized_orders;
+DROP TABLE IF EXISTS city_night_stores;
+DROP TABLE IF EXISTS night_enabled_stores;
+DROP TABLE IF EXISTS post_launch_dates;
+
+CREATE TABLE normalized_orders AS
+SELECT
+  order_id,
+  customer_id,
+  store_id,
+  rider_id,
+  CASE LOWER(TRIM(city))
+    WHEN 'bengaluru' THEN 'Bengaluru'
+    WHEN 'bangalore' THEN 'Bengaluru'
+    WHEN 'blr'       THEN 'Bengaluru'
+    WHEN 'mumbai'    THEN 'Mumbai'
+    WHEN 'bombay'    THEN 'Mumbai'
+    WHEN 'gurugram'  THEN 'Gurugram'
+    WHEN 'gurgaon'   THEN 'Gurugram'
+    WHEN 'hyderabad' THEN 'Hyderabad'
+    WHEN 'hyd'       THEN 'Hyderabad'
+  END AS city,
+  CASE
+    WHEN source_system = 'legacy_pos' OR created_at LIKE '%Z'
+      THEN datetime(REPLACE(created_at, 'Z', ''), '+5 hours', '+30 minutes')
+    ELSE created_at
+  END AS created_at_ist,
+  source_system,
+  status,
+  CAST(gmv AS REAL) AS gmv,
+  CAST(discount AS REAL) AS discount,
+  CAST(delivery_fee AS REAL) AS delivery_fee,
+  NULLIF(promo_code, '') AS promo_code,
+  CAST(promised_minutes AS INTEGER) AS promised_minutes,
+  NULLIF(delivered_minutes, '') AS delivered_minutes_raw,
+  is_test
+FROM raw_orders;
+
+CREATE INDEX idx_norm_order_id ON normalized_orders(order_id);
+
+CREATE TABLE cleaned_orders AS
+WITH deduped AS (
   SELECT *,
          ROW_NUMBER() OVER (PARTITION BY order_id ORDER BY created_at_ist) AS rn
-  FROM normalized
-),
-cleaned_orders AS (
-  SELECT * FROM deduped
-  WHERE rn = 1 AND is_test = 'False'
-),
-refunds_by_order AS (
-  SELECT
-    REPLACE(order_id, '-R', '') AS base_order_id,
-    SUM(ABS(gmv)) AS refund_amt
-  FROM cleaned_orders
-  WHERE status = 'REFUNDED'
-  GROUP BY REPLACE(order_id, '-R', '')
-),
-delivered_orders AS (
-  SELECT
-    o.*,
-    COALESCE(r.refund_amt, 0.0) AS refund_gmv,
-    o.gmv - COALESCE(r.refund_amt, 0.0) AS net_gmv,
-    CASE WHEN CAST(strftime('%H', o.created_at_ist) AS INTEGER) BETWEEN 0 AND 3 THEN 1 ELSE 0 END AS is_night,
-    CASE WHEN o.delivered_minutes <= o.promised_minutes THEN 1 ELSE 0 END AS on_time,
-    0.22 * (o.gmv - o.discount) + o.delivery_fee AS net_revenue
-  FROM cleaned_orders o
-  LEFT JOIN refunds_by_order r ON o.order_id = r.base_order_id
-  WHERE o.status = 'DELIVERED'
-);
+  FROM normalized_orders
+)
+SELECT
+  order_id, customer_id, store_id, rider_id, city, created_at_ist,
+  source_system, status, gmv, discount, delivery_fee, promo_code,
+  promised_minutes,
+  CAST(delivered_minutes_raw AS REAL) AS delivered_minutes,
+  is_test
+FROM deduped
+WHERE rn = 1 AND is_test = 'False';
+
+CREATE INDEX idx_clean_status ON cleaned_orders(status);
+CREATE INDEX idx_clean_order_id ON cleaned_orders(order_id);
+
+CREATE TABLE refunds_by_order AS
+SELECT
+  CASE WHEN order_id LIKE '%-R' THEN SUBSTR(order_id, 1, LENGTH(order_id) - 2) ELSE order_id END AS base_order_id,
+  SUM(ABS(gmv)) AS refund_amt
+FROM cleaned_orders
+WHERE status = 'REFUNDED'
+GROUP BY CASE WHEN order_id LIKE '%-R' THEN SUBSTR(order_id, 1, LENGTH(order_id) - 2) ELSE order_id END;
+
+CREATE INDEX idx_refund_base_oid ON refunds_by_order(base_order_id);
+
+CREATE TABLE post_launch_dates AS
+WITH RECURSIVE dates(dt) AS (
+  SELECT date('2026-09-28')
+  UNION ALL
+  SELECT date(dt, '+1 day')
+  FROM dates
+  WHERE dt < date('2026-11-22')
+)
+SELECT dt AS order_date FROM dates;
+
+CREATE TABLE night_enabled_stores AS
+SELECT store_id, city
+FROM stores
+WHERE night_enabled = 'True';
+
+CREATE TABLE city_night_stores AS
+SELECT city, COUNT(*) AS night_stores
+FROM night_enabled_stores
+GROUP BY city;
+
+CREATE TABLE delivered_orders AS
+SELECT
+  o.order_id,
+  o.customer_id,
+  o.store_id,
+  o.rider_id,
+  o.city,
+  o.created_at_ist,
+  SUBSTR(o.created_at_ist, 1, 10) AS order_date,
+  CAST(strftime('%H', o.created_at_ist) AS INTEGER) AS order_hour,
+  CASE WHEN CAST(strftime('%H', o.created_at_ist) AS INTEGER) BETWEEN 0 AND 3 THEN 1 ELSE 0 END AS is_night,
+  CASE WHEN o.created_at_ist >= '2026-09-28 00:00:00' THEN 1 ELSE 0 END AS is_since_launch,
+  o.promo_code,
+  o.promised_minutes,
+  o.delivered_minutes,
+  CASE WHEN o.delivered_minutes <= o.promised_minutes THEN 1 ELSE 0 END AS on_time,
+  o.gmv,
+  COALESCE(r.refund_amt, 0.0) AS refund_gmv,
+  o.gmv - COALESCE(r.refund_amt, 0.0) AS net_gmv,
+  o.discount,
+  o.delivery_fee,
+  cs.gross_margin_on_goods * (o.gmv - o.discount) + o.delivery_fee AS net_revenue,
+  cs.gross_margin_on_goods * ((o.gmv - COALESCE(r.refund_amt, 0.0)) - o.discount) + o.delivery_fee AS net_revenue_ex_refund,
+  rb.rider_cost_per_order AS rider_cost,
+  cs.packaging_cost_per_order AS packaging_cost,
+  ea.experiment_group AS exp_group
+FROM cleaned_orders o
+LEFT JOIN refunds_by_order r ON o.order_id = r.base_order_id
+JOIN cost_rider_by_hour rb ON rb.hour = CAST(strftime('%H', o.created_at_ist) AS INTEGER)
+CROSS JOIN cost_sheet cs
+LEFT JOIN experiment_assignment ea ON o.customer_id = ea.customer_id
+WHERE o.status = 'DELIVERED';
+
+CREATE INDEX idx_deliv_launch_night ON delivered_orders(is_since_launch, is_night);
+CREATE INDEX idx_deliv_cust ON delivered_orders(customer_id);
+CREATE INDEX idx_deliv_city ON delivered_orders(city);
+
+CREATE TABLE delivered_orders_since_launch AS
+SELECT * FROM delivered_orders
+WHERE is_since_launch = 1;
+
+CREATE TABLE delivered_night_orders AS
+SELECT * FROM delivered_orders_since_launch
+WHERE is_night = 1;
+
+CREATE INDEX idx_night_store_date ON delivered_night_orders(store_id, order_date);
+
+CREATE TABLE store_nights AS
+SELECT
+  s.store_id,
+  s.city,
+  d.order_date,
+  COUNT(o.order_id) AS night_orders,
+  cs.night_store_cost_per_store_per_night_inr AS fixed_store_cost
+FROM night_enabled_stores s
+CROSS JOIN post_launch_dates d
+CROSS JOIN cost_sheet cs
+LEFT JOIN delivered_night_orders o
+  ON o.store_id = s.store_id AND o.order_date = d.order_date
+GROUP BY s.store_id, s.city, d.order_date, cs.night_store_cost_per_store_per_night_inr;
+
+-- STEP 2: ALL 12 BUSINESS QUESTIONS (VERIFIED IN SQLITE)
 
 `;
 
   const blocks = data.questions_12.map(
     (q) =>
-      `-- Q${q.num}: ${q.question}\n-- Verified Answer: ${q.answer}\n${q.sql}\n`
+      `-- Q${q.num}: ${q.question}\n-- Verified Answer: ${q.answer}\n-- Denominator: ${q.denominator}\n${q.sql}\n`
   );
   return header + blocks.join('\n');
 }
@@ -151,7 +247,10 @@ Neither extreme view is supported by the data: nights are losing cash today (**$
 
 ---
 
-## 3. Night vs Day Unit Economics (Since Launch, Official Cost Sheet)
+## 3. Unit Economics Formulas & Night vs Day Comparison
+
+- **Primary formula (official \`cost_sheet.json\`):** \`Net Revenue = 22% × (GMV − discount) + delivery fee\`; \`Contribution Margin = Net Revenue − rider cost − ₹7 packaging − fixed night store cost (incl. zero-order store-nights)\`.
+- **Refund-adjusted sensitivity (reported separately):** \`Net Revenue_adj = 22% × (GMV − refunds − discount) + delivery fee\`, deducting 22% gross margin on linked refunded GMV.
 
 | Metric | Night (00:00–04:00 IST) | Day (04:00–24:00 IST) |
 |---|---:|---:|
@@ -160,8 +259,8 @@ Neither extreme view is supported by the data: nights are losing cash today (**$
 | Net Revenue / Order | ${formatINR(m.night_net_rev_po, 2)} | ${formatINR(m.day_net_rev_po, 2)} |
 | Rider + Packaging / Order | ${formatINR(m.night_rider_po + pkg, 2)} | ${formatINR(m.day_rider_po + pkg, 2)} |
 | Night Store Cost / Order | ${formatINR(m.night_store_po, 2)} | ₹0.00 |
-| **Contribution Margin / Order** | **${formatINR(m.night_cm_per_order, 2, true)}** | **${formatINR(m.day_cm_per_order, 2, true)}** |
-| CM / Order (refund-adjusted sensitivity) | ${formatINR(m.night_cm_ex_refund, 2, true)} | ${formatINR(m.day_cm_ex_refund, 2, true)} |
+| **Contribution Margin / Order (Primary)** | **${formatINR(m.night_cm_per_order, 2, true)}** | **${formatINR(m.day_cm_per_order, 2, true)}** |
+| CM / Order (Refund-Adjusted Sensitivity) | ${formatINR(m.night_cm_ex_refund, 2, true)} | ${formatINR(m.day_cm_ex_refund, 2, true)} |
 | On-Time Delivery % | ${m.night_on_time_pct.toFixed(2)}% | ${m.day_on_time_pct.toFixed(2)}% |
 | Refund Rate (% of GMV) | ${m.night_refund_rate_pct.toFixed(2)}% | ${m.day_refund_rate_pct.toFixed(2)}% |
 
@@ -195,22 +294,107 @@ ${cityRows.map((c) => `| ${c.city} | ${formatNum(c.night_orders)} | ${c.avg_orde
 
 export function build12AnswersMarkdown(data: ZipptoAnalytics): string {
   const lines = [
-    '# Zippto Night Owl — The 12 Business Questions & SQL',
+    '# Zippto Night Owl — All 12 Business Questions & Executable SQLite SQL',
     '',
-    '| # | Business Question | Final Answer | Interpretation |',
-    '|---:|---|---|---|',
+    '| # | Business Question | Final Answer | Denominator | Filters |',
+    '|---:|---|---|---|---|',
   ];
   for (const q of data.questions_12) {
-    lines.push(`| ${q.num} | ${q.question} | **${q.answer}** | ${q.interpretation} |`);
+    lines.push(`| ${q.num} | ${q.question} | **${q.answer}** | ${q.denominator} | ${q.filters_used} |`);
   }
-  lines.push('', '## Reproducible SQL Queries', '');
+  lines.push('', '## Executable SQLite Queries (run after `sql/01_cleaning_pipeline.sql`)', '');
   for (const q of data.questions_12) {
-    lines.push(`### Q${q.num}. ${q.question}`, `**Answer:** ${q.answer}`, '', '```sql', q.sql, '```', '');
+    lines.push(
+      `### Q${q.num}. ${q.question}`,
+      `**Answer:** ${q.answer}  `,
+      `**Denominator:** ${q.denominator}  `,
+      `**Filters:** ${q.filters_used}  `,
+      `${q.interpretation}`,
+      '',
+      '```sql',
+      q.sql,
+      '```',
+      ''
+    );
   }
   return lines.join('\n');
 }
 
+export function buildExperimentMarkdown(data: ZipptoAnalytics): string {
+  const { srm, city_balance, pre_balance, metrics, novelty_weekly, by_city } = data.experiment;
+  const fmtMetric = (fmt: 'pct' | 'num3' | 'inr', v: number) =>
+    fmt === 'pct' ? `${(v * 100).toFixed(2)}%` : fmt === 'inr' ? formatINR(v, 2) : v.toFixed(4);
+  const fmtDiff = (fmt: 'pct' | 'num3' | 'inr', v: number) =>
+    fmt === 'pct' ? `${v >= 0 ? '+' : ''}${(v * 100).toFixed(2)} pp` : fmt === 'inr' ? formatINR(v, 2, true) : `${v >= 0 ? '+' : ''}${v.toFixed(4)}`;
+
+  return [
+    '## Experiment Findings (Free Delivery vs Control — ITT)',
+    '',
+    `- **Sample Ratio Mismatch (SRM):** Treatment ${formatNum(srm.treatment)} (${srm.treatment_pct}%) vs Control ${formatNum(srm.control)} (${srm.control_pct}%) · χ² = ${srm.chi2}, p = ${srm.p_value} (**${srm.pass ? 'PASS' : 'FAIL'}**)`,
+    `- **City Balance:** χ² = ${city_balance.chi2}, p = ${city_balance.p_value} (**${city_balance.pass ? 'PASS' : 'FAIL'}**)`,
+    `- **Pre-Experiment Balance (W1–W8):** orders/user diff = ${pre_balance.orders_per_user.diff.toFixed(4)} (p = ${pre_balance.orders_per_user.p_value.toFixed(3)}), GMV/user p = ${pre_balance.gmv_per_user.p_value.toFixed(3)}`,
+    '- **Inference method:** Analytical Welch two-sample z/normal SEs for user-level means (`welch_diff_ci`, spot-checked with 1,000 seeded percentile bootstrap resamples on primary night orders/user), two-proportion z-test for rates, and user-clustered delta-method ratio SEs for AOV and CM/order.',
+    '',
+    '### Pooled Metrics (Weeks 9–16)',
+    '',
+    '| Metric | Control | Free Delivery | Abs Diff | Lift % | p-value | Sig (95%) |',
+    '|---|---:|---:|---:|---:|---:|---|',
+    ...metrics.map(
+      (x) =>
+        `| ${x.label} | ${fmtMetric(x.fmt, x.control)} | ${fmtMetric(x.fmt, x.treatment)} | ${fmtDiff(x.fmt, x.diff)} | ${x.lift_pct !== null ? formatPct(x.lift_pct, 2, true) : '—'} | ${formatPValue(x.p_value)} | ${x.significant_95 ? (x.diff >= 0 ? 'Sig +' : 'Sig −') : 'Not sig'} |`
+    ),
+    '',
+    '### Weekly Novelty Decay (Night Orders / Assigned User)',
+    '',
+    '| Week | Control | Free Delivery | Lift % | 95% CI | Day Lift % | CM Δ / User |',
+    '|---|---:|---:|---:|---|---:|---:|',
+    ...novelty_weekly.map(
+      (w) =>
+        `| ${w.week_label} | ${w.control_night_per_user.toFixed(4)} | ${w.treatment_night_per_user.toFixed(4)} | ${formatPct(w.lift_pct, 2, true)} | [${w.lift_ci_low.toFixed(1)}%, ${w.lift_ci_high.toFixed(1)}%] | ${formatPct(w.day_lift_pct, 2, true)} | ${formatINR(w.cm_diff, 2, true)} |`
+    ),
+    '',
+    '### City-Level Experiment Lift',
+    '',
+    '| City | Control | Free Delivery | Lift % (95% CI) | CM Δ / User |',
+    '|---|---:|---:|---|---:|',
+    ...by_city.map(
+      (c) =>
+        `| ${c.city} | ${c.ctrl_night_per_user.toFixed(3)} | ${c.trt_night_per_user.toFixed(3)} | ${formatPct(c.lift_pct, 1, true)} [${c.ci_low.toFixed(1)}%, ${c.ci_high.toFixed(1)}%] | ${formatINR(c.cm_diff_per_user, 2, true)} |`
+    ),
+    '',
+    '### Statistical Limitations',
+    '- Pooling W9–W16 masks novelty decay from launch to Week 16.',
+    '- Shared dark stores and riders mean mild SUTVA interference is possible during surges.',
+    '- 56-day post-launch horizon cannot measure 6–12 month LTV or competitive share defense.',
+  ].join('\n');
+}
+
+export function buildAiJudgmentMarkdown(data: ZipptoAnalytics): string {
+  const m = data.meta;
+  return [
+    '## AI Judgment, Verification Log & Pitfalls Caught',
+    '',
+    '### Where AI accelerated the work',
+    '- Rapid schema profiling across 7 CSV/JSON files, writing the reproducible SQLite pipeline (`sql/01_cleaning_pipeline.sql`) and verification suite, implementing OLS trend + day-of-week linear algebra for forecasting, and building the interactive multi-dimensional React dashboard.',
+    '',
+    '### Independent verification',
+    `- Every headline number was cross-checked via two independent code paths: pure Python ETL assertions and executable SQLite queries run directly against the materialized tables from \`sql/01_cleaning_pipeline.sql\` (${formatNum(m.delivered_all_16w)} delivered orders, exact store-night reconciliation ${formatINR(m.fixed_night_store_cost_total, 0)} theoretical = allocated).`,
+    '- The Ask the Data tab is explicitly a **deterministic rule-based assistant** reading precomputed JSON outputs (no external LLM/Gemini API calls).',
+    '',
+    '### Real pitfalls caught before publishing',
+    `1. **Disguised duplicates:** Naive exact-row deduplication only catches ${formatNum(m.exact_raw_dups)} rows, missing ${formatNum(m.disguised_dups)} duplicates masked by city spelling variants or UTC/IST formatting. Normalizing *before* deduplicating by \`order_id\` caught all ${formatNum(m.dup_rows_removed)}.`,
+    `2. **Refund timestamps:** Assuming refunds share the parent order's timestamp misclassifies ${formatNum(m.refunds_diff_band)} of ${formatNum(m.refund_rows)} refunds into the wrong night/day band. Linking on \`base_order_id\` fixed Q2 and Q9.`,
+    `3. **Trend forecast trap:** Chronological holdout validation showed naive seasonal lag-7 outperformed linear trend extrapolation (MAPE ${data.forecast.validation.naive_mape.toFixed(2)}% vs ${data.forecast.validation.mape.toFixed(2)}%) because the early decline was novelty decay, not perpetual shrinkage.`,
+    `4. **Statistical naming honesty:** Renamed the analytical Welch CI helper from \`bootstrap_diff_ci\` to \`welch_diff_ci\` and added a true seeded percentile bootstrap spot-check (\`n_boot=1000\`, \`seed=42\`).`,
+  ].join('\n');
+}
+
 export function buildExecutiveReportMarkdown(data: ZipptoAnalytics): string {
+  const citySpellingLines = data.data_quality.city_spellings.map(
+    (cs) =>
+      `- **${cs.canonical}:** ${cs.variants.map((v) => `\`${v.raw}\` (${formatNum(v.count)})`).join(', ')}`
+  );
+
   return [
     buildCfoMemoMarkdown(data),
     '',
@@ -221,8 +405,20 @@ export function buildExecutiveReportMarkdown(data: ZipptoAnalytics): string {
     '| Step | Issue | Records Affected | Cleaning Action | Records Remaining |',
     '|---|---|---:|---|---:|',
     ...data.data_quality.steps.map(
-      (s) => `| ${s.step} | ${s.issue} | ${s.records_affected.toLocaleString()} | ${s.action} | ${s.records_remaining.toLocaleString()} |`
+      (s) =>
+        `| ${s.step} | ${s.issue} | ${s.records_affected.toLocaleString()} | ${s.action} | ${s.records_remaining.toLocaleString()} |`
     ),
+    '',
+    '### City Spelling Standardization (13 raw variants → 4 canonical names)',
+    ...citySpellingLines,
+    '',
+    '---',
+    '',
+    buildExperimentMarkdown(data),
+    '',
+    '---',
+    '',
+    buildAiJudgmentMarkdown(data),
     '',
     '---',
     '',

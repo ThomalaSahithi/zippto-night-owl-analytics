@@ -442,7 +442,8 @@ export function MemoAndReportsPage({ data }: MemoAndReportsPageProps) {
               <p className="text-slate-300">
                 <strong>1. Disguised duplicates:</strong> Naive exact-row deduplication only removes <span className="font-mono">{formatNum(m.exact_raw_dups)}</span> rows, missing <span className="font-mono">{formatNum(m.disguised_dups)}</span> duplicates masked by city spellings or UTC vs IST formatting. Normalizing <em>before</em> deduplicating by <span className="font-mono">order_id</span> caught all <span className="font-mono">{formatNum(m.dup_rows_removed)}</span>.<br />
                 <strong>2. Refund timestamps:</strong> Initially assuming refunds share the parent order&apos;s timestamp misclassifies <span className="font-mono">{formatNum(m.refunds_diff_band)}</span> of <span className="font-mono">{formatNum(m.refund_rows)}</span> refunds into the wrong night/day band. Joining on <span className="font-mono">base_order_id</span> fixed Q2 and Q9.<br />
-                <strong>3. Trend forecast trap:</strong> A linear trend looked tidy visually, but chronological holdout validation revealed naive seasonal lag-7 beat it (MAPE {data.forecast.validation.naive_mape.toFixed(2)}% vs {data.forecast.validation.mape.toFixed(2)}%) because the decline was early novelty decay, not perpetual shrinkage.
+                <strong>3. Trend forecast trap:</strong> A linear trend looked tidy visually, but chronological holdout validation revealed naive seasonal lag-7 beat it (MAPE {data.forecast.validation.naive_mape.toFixed(2)}% vs {data.forecast.validation.mape.toFixed(2)}%) because the decline was early novelty decay, not perpetual shrinkage.<br />
+                <strong>4. CI naming &amp; margin definition:</strong> Renamed the analytical Welch CI helper (<span className="font-mono">welch_diff_ci</span>) and verified it against a seeded 1,000-resample percentile bootstrap spot-check. Documented primary <span className="font-mono">cost_sheet.json</span> CM separately from refund-adjusted sensitivity.
               </p>
             </div>
           </div>
@@ -456,8 +457,8 @@ export function MemoAndReportsPage({ data }: MemoAndReportsPageProps) {
               'UTC → IST (+05:30) verified (0 pre-launch night)',
               '13 city variants → 4 canonical names',
               `Refunds separated & linked 1-to-1 (${formatNum(m.refund_rows)})`,
-              'All 12 answers verified via SQLite SQL',
-              'User-level ITT & cluster-robust SEs',
+              'All 12 answers verified via materialized SQLite SQL',
+              'User-level ITT, Welch SEs & bootstrap check',
             ].map((item) => (
               <div key={item} className="flex items-center gap-2">
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />

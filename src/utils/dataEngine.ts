@@ -94,6 +94,7 @@ export function filterCube(cube: CubeRow[], filters: FilterState): CubeRow[] {
 
 export function filterHourlyCube(rows: HourlyCubeRow[], filters: FilterState): HourlyCubeRow[] {
   return rows.filter((r) => {
+    if (!matchesPeriod(r.w, filters.period)) return false;
     if (filters.city !== 'all' && r.c !== filters.city) return false;
     if (filters.band === 'night' && r.n !== 1) return false;
     if (filters.band === 'day' && r.n !== 0) return false;
@@ -105,6 +106,18 @@ export function filterHourlyCube(rows: HourlyCubeRow[], filters: FilterState): H
       const bandStart = parseInt(filters.band.slice(0, 2), 10);
       if (r.h < bandStart || r.h >= bandStart + 4) return false;
     }
+    if (filters.expGroup !== 'all' && r.eg !== filters.expGroup) return false;
+    return true;
+  });
+}
+
+export function filterDailyCube(
+  rows: Array<{ d: string; w: number; c: string; eg: string; day: number; night: number }>,
+  filters: FilterState
+) {
+  return rows.filter((r) => {
+    if (!matchesPeriod(r.w, filters.period)) return false;
+    if (filters.city !== 'all' && r.c !== filters.city) return false;
     if (filters.expGroup !== 'all' && r.eg !== filters.expGroup) return false;
     return true;
   });

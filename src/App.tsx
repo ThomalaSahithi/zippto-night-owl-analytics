@@ -39,7 +39,7 @@ const PAGE_TITLES: Record<PageId, string> = {
   quality: 'Data Quality Audit',
   forecast: 'Demand Forecast',
   memo: 'CFO Memo & Reports',
-  ask: 'Ask the Data',
+  ask: 'Ask the Data (Rule-Based)',
 };
 
 const FILTERABLE_PAGES = new Set<PageId>(['overview', 'economics', 'ask']);
@@ -91,7 +91,7 @@ export default function App() {
                 className="h-9 px-3.5 rounded-lg border border-slate-700/80 hover:bg-slate-800 text-xs font-medium text-slate-200 flex items-center gap-1.5 transition-colors whitespace-nowrap"
               >
                 <MessageSquare className="w-3.5 h-3.5 text-violet-400" />
-                <span className="hidden sm:inline">Ask Data</span>
+                <span className="hidden sm:inline">Ask Data (Rules)</span>
               </button>
             )}
             <button

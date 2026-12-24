@@ -18,6 +18,8 @@ import type { CubeRow, FilterState, PageId, ZipptoAnalytics } from '../../types/
 import {
   CITIES,
   HOUR_BANDS,
+  WEEK_LABELS,
+  filterDailyCube,
   filterHourlyCube,
   formatINR,
   formatINRCompact,
@@ -95,14 +97,21 @@ export function OverviewPage({ data, filters, filteredRows, onNavigate, onResetF
   }, [data.cube, filters.city, filters.period, filters.expGroup]);
 
   const dailyTrend = useMemo(() => {
-    return data.daily_trend
-      .filter((d) => matchesPeriod(d.week, filters.period))
-      .map((d) => ({
-        date: d.date.slice(5),
-        dayOrders: d.day_orders,
-        nightOrders: d.night_orders,
+    const byDate = new Map<string, { dayOrders: number; nightOrders: number }>();
+    for (const r of filterDailyCube(data.daily_cube, filters)) {
+      const cur = byDate.get(r.d) ?? { dayOrders: 0, nightOrders: 0 };
+      cur.dayOrders += r.day;
+      cur.nightOrders += r.night;
+      byDate.set(r.d, cur);
+    }
+    return Array.from(byDate.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([d, v]) => ({
+        date: d.slice(5),
+        dayOrders: v.dayOrders,
+        nightOrders: v.nightOrders,
       }));
-  }, [data.daily_trend, filters.period]);
+  }, [data.daily_cube, filters.city, filters.period, filters.expGroup]);
 
   const cityData = useMemo(() => {
     return CITIES.map((city) => {
@@ -161,7 +170,14 @@ export function OverviewPage({ data, filters, filteredRows, onNavigate, onResetF
     [nightAgg, dayAgg]
   );
 
-  const isDailyDisabled = filters.city !== 'all' || filters.expGroup !== 'all';
+  const activePeriodLabel =
+    filters.period === 'post_launch'
+      ? 'Since Launch (W9–W16)'
+      : filters.period === 'pre_launch'
+        ? 'Pre-Launch (W1–W8)'
+        : filters.period === 'all_16w'
+          ? 'All 16 Weeks (W1–W16)'
+          : WEEK_LABELS[parseInt(filters.period.slice(1), 10)] ?? filters.period;
 
   return (
     <div className="space-y-6">
@@ -248,9 +264,9 @@ export function OverviewPage({ data, filters, filteredRows, onNavigate, onResetF
               tone="accent"
             />
             <KpiCard
-              label="Night Repeat Rate (All)"
+              label="Night Repeat Rate (Full W9–W16)"
               value={formatPct(data.customers.night_repeat_rate_pct, 2)}
-              subtext={`${formatNum(data.customers.night_repeat_buyers)} of ${formatNum(data.customers.night_buyers)} night buyers`}
+              subtext={`Unfiltered · ${formatNum(data.customers.night_repeat_buyers)} of ${formatNum(data.customers.night_buyers)} buyers`}
               tone="accent"
             />
             <KpiCard
@@ -267,12 +283,10 @@ export function OverviewPage({ data, filters, filteredRows, onNavigate, onResetF
               <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
                 <div>
                   <h3 className="text-sm font-semibold text-white">
-                    {trendMode === 'weekly' || isDailyDisabled ? 'Weekly' : 'Daily'} Night vs Day Order Volume
+                    {trendMode === 'weekly' ? 'Weekly' : 'Daily'} Night vs Day Order Volume
                   </h3>
                   <p className="text-xs text-slate-400">
-                    {trendMode === 'daily' && isDailyDisabled
-                      ? 'Daily series shows all cities & groups combined; reset city/group for daily view'
-                      : 'Night delivery launched in Week 9 (28 Sep 2026 IST)'}
+                    Respects City, Period &amp; Experiment filters · Night launched Week 9 (28 Sep 2026 IST)
                   </p>
                 </div>
                 <div className="flex items-center gap-1 p-0.5 bg-[#080D1A] border border-slate-800 rounded-lg">
@@ -291,7 +305,7 @@ export function OverviewPage({ data, filters, filteredRows, onNavigate, onResetF
                 </div>
               </div>
               <div className="h-[290px] w-full">
-                {trendMode === 'daily' && !isDailyDisabled ? (
+                {trendMode === 'daily' ? (
                   <ResponsiveContainer width="100%" height="100%">
                     <AreaChart data={dailyTrend} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
                       <CartesianGrid strokeDasharray="3 3" stroke="#1E293B" vertical={false} />
@@ -430,8 +444,10 @@ export function OverviewPage({ data, filters, filteredRows, onNavigate, onResetF
             <div className="xl:col-span-7 bg-[#0E1629] border border-slate-800/80 rounded-xl p-5">
               <div className="flex flex-wrap items-baseline justify-between gap-2 mb-4">
                 <div>
-                  <h3 className="text-sm font-semibold text-white">Hourly Order Distribution (Since Launch, IST)</h3>
-                  <p className="text-xs text-slate-400">Hours 00:00–03:59 highlighted in violet represent the Night Owl window</p>
+                  <h3 className="text-sm font-semibold text-white">Hourly Order Distribution ({activePeriodLabel}, IST)</h3>
+                  <p className="text-xs text-slate-400">
+                    Respects active City, Period/Week &amp; Experiment filters · Hours 00:00–03:59 in violet are Night Owl
+                  </p>
                 </div>
                 <span className="text-xs text-slate-500">All 24 hours · Asia/Kolkata</span>
               </div>

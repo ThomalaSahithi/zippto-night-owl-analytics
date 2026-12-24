@@ -43,21 +43,22 @@ export interface CubeRow {
 }
 
 export interface HourlyCubeRow {
+  w: number;
   h: number;
   c: string;
   eg: string;
   n: number;
   o: number;
-  ot: number;
-  gmv: number;
-  ref: number;
-  disc: number;
-  fee: number;
-  rev: number;
-  rid: number;
-  pkg: number;
-  st: number;
   cm: number;
+}
+
+export interface DailyCubeRow {
+  d: string;
+  w: number;
+  c: string;
+  eg: string;
+  day: number;
+  night: number;
 }
 
 export interface DataQualityStep {
@@ -364,6 +365,7 @@ export interface ZipptoAnalytics {
     gmv: number;
     net_gmv: number;
   }>;
+  daily_cube: DailyCubeRow[];
   cube: CubeRow[];
   hourly_cube: HourlyCubeRow[];
 }

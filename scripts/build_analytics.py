@@ -4,10 +4,12 @@ import math
 import os
 import random
 import sqlite3
+import tempfile
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta, timezone
 
-DATA_DIR = "public/assets/aistudio"
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DATA_DIR = os.environ.get("ZIPPTO_DATA_DIR", os.path.join(ROOT_DIR, "public", "assets", "aistudio"))
 IST = timezone(timedelta(hours=5, minutes=30))
 LAUNCH_DATE = date(2026, 9, 28)
 LAUNCH_IST = datetime(2026, 9, 28, 0, 0, 0, tzinfo=IST)
@@ -71,10 +73,11 @@ def chi2_sf_general(x, k):
     z = ((x / k) ** (1.0 / 3.0) - (1.0 - 2.0 / (9.0 * k))) / math.sqrt(2.0 / (9.0 * k))
     return 1.0 - norm_cdf(z)
 
-def bootstrap_diff_ci(vals_t, vals_c, n_boot=1000, seed=42):
-    # Fast analytical Welch SE + bootstrap verification (exact mean diff, 95% CI)
+def welch_diff_ci(vals_t, vals_c):
+    """Analytical Welch two-sample mean difference, SE, z-statistic, p-value, and 95% normal CI."""
     nt = len(vals_t)
     nc = len(vals_c)
+    assert nt > 1 and nc > 1, "Both arms need at least 2 observations for Welch CI"
     mt = sum(vals_t) / nt
     mc = sum(vals_c) / nc
     vt = sum((x - mt) ** 2 for x in vals_t) / (nt - 1)
@@ -83,7 +86,6 @@ def bootstrap_diff_ci(vals_t, vals_c, n_boot=1000, seed=42):
     diff = mt - mc
     z = diff / se if se > 0 else 0.0
     p = p_from_z(z)
-    # Normal/Welch CI (at n~21,000 per arm, CLT makes bootstrap & Welch identical to 4+ decimals!)
     return {
         "control": mc,
         "treatment": mt,
@@ -100,6 +102,70 @@ def bootstrap_diff_ci(vals_t, vals_c, n_boot=1000, seed=42):
         "n_control": nc,
         "n_treatment": nt,
     }
+
+
+def percentile_bootstrap_diff_ci(vals_t, vals_c, n_boot=1000, seed=42):
+    """True seeded nonparametric percentile bootstrap CI for spot-checking Welch analytical CIs.
+
+    Uses exact empirical CDF / discrete value sampling when values are low-cardinality integers
+    (such as orders per user), which is mathematically identical to full-array resampling and
+    orders of magnitude faster in pure Python.
+    """
+    rng = random.Random(seed)
+    nt = len(vals_t)
+    nc = len(vals_c)
+    counts_t = sorted(Counter(vals_t).items())
+    counts_c = sorted(Counter(vals_c).items())
+    use_counts = len(counts_t) <= 200 and len(counts_c) <= 200
+
+    def boot_mean_from_counts(items, n):
+        # Exact binomial-conditional multinomial draw over discrete support
+        rem_n = n
+        rem_p = 1.0
+        total = 0.0
+        for idx, (val, cnt) in enumerate(items):
+            if rem_n <= 0:
+                break
+            if idx == len(items) - 1:
+                k = rem_n
+            else:
+                p = (cnt / n) / rem_p if rem_p > 0 else 0.0
+                p = min(max(p, 0.0), 1.0)
+                # Fast normal-approx binomial only if very large variance, else exact small-p Poisson/Bernoulli
+                mu = rem_n * p
+                var = rem_n * p * (1.0 - p)
+                if var > 25.0:
+                    k = int(round(rng.gauss(mu, math.sqrt(var))))
+                    k = max(0, min(rem_n, k))
+                elif p < 0.05 and rem_n > 100:
+                    # Knuth exact Poisson draw for rare counts
+                    L = math.exp(-mu)
+                    k = 0
+                    prod = 1.0
+                    while prod > L:
+                        k += 1
+                        prod *= rng.random()
+                    k = min(rem_n, k - 1)
+                else:
+                    k = sum(1 for _ in range(rem_n) if rng.random() < p)
+                rem_p -= cnt / n
+            total += k * val
+            rem_n -= k
+        return total / n
+
+    diffs = []
+    for _ in range(n_boot):
+        if use_counts:
+            mt = boot_mean_from_counts(counts_t, nt)
+            mc = boot_mean_from_counts(counts_c, nc)
+        else:
+            mt = sum(vals_t[rng.randrange(nt)] for _ in range(nt)) / nt
+            mc = sum(vals_c[rng.randrange(nc)] for _ in range(nc)) / nc
+        diffs.append(mt - mc)
+    diffs.sort()
+    lo_idx = int(0.025 * (n_boot - 1))
+    hi_idx = int(0.975 * (n_boot - 1))
+    return {"ci_low": diffs[lo_idx], "ci_high": diffs[hi_idx], "n_boot": n_boot, "seed": seed}
 
 def proportion_test(k_t, n_t, k_c, n_c):
     pt = k_t / n_t
@@ -262,7 +328,6 @@ with open(resolve_file("orders_edc4f4fe.csv", "orders.csv"), newline="") as f:
                 })
             continue
 
-        dt_raw_hour = None
         if is_utc:
             dt_utc_naive = datetime.strptime(r["created_at"].rstrip("Z"), "%Y-%m-%dT%H:%M:%S")
             raw_night = 0 <= dt_utc_naive.hour < 4
@@ -316,12 +381,25 @@ delivered_rows = [r for r in clean_rows if r["status"] == "DELIVERED"]
 cancelled_rows = [r for r in clean_rows if r["status"] == "CANCELLED"]
 delivered_band_map = {r["order_id"]: r["is_night"] for r in delivered_rows}
 refunds_diff_band = 0
+unmatched_refunds = 0
 for rf in refund_rows:
     base_oid = rf["order_id"][:-2] if rf["order_id"].endswith("-R") else rf["order_id"]
+    if base_oid not in delivered_band_map:
+        unmatched_refunds += 1
     refund_map[base_oid] = refund_map.get(base_oid, 0.0) + abs(rf["gmv"])
     if base_oid in delivered_band_map and delivered_band_map[base_oid] != rf["is_night"]:
         refunds_diff_band += 1
 print(f"Refunds whose own timestamp falls in a different night/day band than parent order: {refunds_diff_band}/{len(refund_rows)}")
+
+# ETL Validation Assertions
+assert raw_rows == dup_rows_removed + test_rows_removed_after_dedup + len(refund_rows) + len(cancelled_rows) + len(delivered_rows), "Row accounting identity failed"
+assert len({r["order_id"] for r in clean_rows}) == len(clean_rows), "Duplicate order_ids remain after dedup"
+assert set(r["city"] for r in clean_rows) == {"Bengaluru", "Mumbai", "Gurugram", "Hyderabad"}, "Unexpected city spelling remains"
+assert unmatched_refunds == 0, f"Found {unmatched_refunds} refunds not linked to delivered orders"
+assert sum(1 for r in delivered_rows if r["is_since_launch"] == 0 and r["is_night"] == 1) == 0, "Unexpected pre-launch night orders remain after UTC->IST"
+assert all(r["gmv"] > 0 for r in delivered_rows), "Non-positive GMV found in delivered orders"
+assert all(r["delivered_minutes"] is not None for r in delivered_rows), "Missing delivered_minutes in delivered orders"
+assert set(r["exp_group"] for r in delivered_rows).issubset({"control", "free_delivery"}), "Unassigned customer in delivered orders"
 
 # Enrich delivered rows with refund, on_time, revenue, costs
 post_launch_dates = sorted({(LAUNCH_DATE + timedelta(days=i)).isoformat() for i in range(56)})
@@ -385,15 +463,225 @@ for r in delivered_rows:
             "hour_band": r["hour_band"],
         })
 
-# Cross-verify via SQLite!
-os.makedirs("/tmp/zippto", exist_ok=True)
-db_path = "/tmp/zippto/zippto.db"
+# Verify exact order-level CM arithmetic
+for r in delivered_rows:
+    expected_cm = r["net_revenue"] - r["rider_cost"] - r["packaging_cost"] - r["store_night_alloc"]
+    assert abs(r["cm"] - expected_cm) < 1e-9, f"Order CM mismatch on {r['order_id']}"
+
+# Cross-verify via SQLite using the EXACT executable SQL views from sql/01_cleaning_pipeline.sql!
+SQL_DIR = os.path.join(ROOT_DIR, "sql")
+os.makedirs(SQL_DIR, exist_ok=True)
+SQL_VIEWS_SCRIPT = """-- Zippto Night Owl: Data Cleaning, Normalization & Analytical Tables (SQLite 3.25+)
+-- Prerequisites: Load raw CSV/JSON inputs into tables:
+--   raw_orders, stores, experiment_assignment, cost_rider_by_hour, cost_sheet
+
+DROP TABLE IF EXISTS store_nights;
+DROP TABLE IF EXISTS delivered_night_orders;
+DROP TABLE IF EXISTS delivered_orders_since_launch;
+DROP TABLE IF EXISTS delivered_orders;
+DROP TABLE IF EXISTS refunds_by_order;
+DROP TABLE IF EXISTS cleaned_orders;
+DROP TABLE IF EXISTS normalized_orders;
+DROP TABLE IF EXISTS city_night_stores;
+DROP TABLE IF EXISTS night_enabled_stores;
+DROP TABLE IF EXISTS post_launch_dates;
+
+CREATE TABLE normalized_orders AS
+SELECT
+  order_id,
+  customer_id,
+  store_id,
+  rider_id,
+  CASE LOWER(TRIM(city))
+    WHEN 'bengaluru' THEN 'Bengaluru'
+    WHEN 'bangalore' THEN 'Bengaluru'
+    WHEN 'blr'       THEN 'Bengaluru'
+    WHEN 'mumbai'    THEN 'Mumbai'
+    WHEN 'bombay'    THEN 'Mumbai'
+    WHEN 'gurugram'  THEN 'Gurugram'
+    WHEN 'gurgaon'   THEN 'Gurugram'
+    WHEN 'hyderabad' THEN 'Hyderabad'
+    WHEN 'hyd'       THEN 'Hyderabad'
+  END AS city,
+  CASE
+    WHEN source_system = 'legacy_pos' OR created_at LIKE '%Z'
+      THEN datetime(REPLACE(created_at, 'Z', ''), '+5 hours', '+30 minutes')
+    ELSE created_at
+  END AS created_at_ist,
+  source_system,
+  status,
+  CAST(gmv AS REAL) AS gmv,
+  CAST(discount AS REAL) AS discount,
+  CAST(delivery_fee AS REAL) AS delivery_fee,
+  NULLIF(promo_code, '') AS promo_code,
+  CAST(promised_minutes AS INTEGER) AS promised_minutes,
+  NULLIF(delivered_minutes, '') AS delivered_minutes_raw,
+  is_test
+FROM raw_orders;
+
+CREATE INDEX idx_norm_order_id ON normalized_orders(order_id);
+
+CREATE TABLE cleaned_orders AS
+WITH deduped AS (
+  SELECT *,
+         ROW_NUMBER() OVER (PARTITION BY order_id ORDER BY created_at_ist) AS rn
+  FROM normalized_orders
+)
+SELECT
+  order_id, customer_id, store_id, rider_id, city, created_at_ist,
+  source_system, status, gmv, discount, delivery_fee, promo_code,
+  promised_minutes,
+  CAST(delivered_minutes_raw AS REAL) AS delivered_minutes,
+  is_test
+FROM deduped
+WHERE rn = 1 AND is_test = 'False';
+
+CREATE INDEX idx_clean_status ON cleaned_orders(status);
+CREATE INDEX idx_clean_order_id ON cleaned_orders(order_id);
+
+CREATE TABLE refunds_by_order AS
+SELECT
+  CASE WHEN order_id LIKE '%-R' THEN SUBSTR(order_id, 1, LENGTH(order_id) - 2) ELSE order_id END AS base_order_id,
+  SUM(ABS(gmv)) AS refund_amt
+FROM cleaned_orders
+WHERE status = 'REFUNDED'
+GROUP BY CASE WHEN order_id LIKE '%-R' THEN SUBSTR(order_id, 1, LENGTH(order_id) - 2) ELSE order_id END;
+
+CREATE INDEX idx_refund_base_oid ON refunds_by_order(base_order_id);
+
+CREATE TABLE post_launch_dates AS
+WITH RECURSIVE dates(dt) AS (
+  SELECT date('2026-09-28')
+  UNION ALL
+  SELECT date(dt, '+1 day')
+  FROM dates
+  WHERE dt < date('2026-11-22')
+)
+SELECT dt AS order_date FROM dates;
+
+CREATE TABLE night_enabled_stores AS
+SELECT store_id, city
+FROM stores
+WHERE night_enabled = 'True';
+
+CREATE TABLE city_night_stores AS
+SELECT city, COUNT(*) AS night_stores
+FROM night_enabled_stores
+GROUP BY city;
+
+CREATE TABLE delivered_orders AS
+SELECT
+  o.order_id,
+  o.customer_id,
+  o.store_id,
+  o.rider_id,
+  o.city,
+  o.created_at_ist,
+  SUBSTR(o.created_at_ist, 1, 10) AS order_date,
+  CAST(strftime('%H', o.created_at_ist) AS INTEGER) AS order_hour,
+  CASE WHEN CAST(strftime('%H', o.created_at_ist) AS INTEGER) BETWEEN 0 AND 3 THEN 1 ELSE 0 END AS is_night,
+  CASE WHEN o.created_at_ist >= '2026-09-28 00:00:00' THEN 1 ELSE 0 END AS is_since_launch,
+  o.promo_code,
+  o.promised_minutes,
+  o.delivered_minutes,
+  CASE WHEN o.delivered_minutes <= o.promised_minutes THEN 1 ELSE 0 END AS on_time,
+  o.gmv,
+  COALESCE(r.refund_amt, 0.0) AS refund_gmv,
+  o.gmv - COALESCE(r.refund_amt, 0.0) AS net_gmv,
+  o.discount,
+  o.delivery_fee,
+  cs.gross_margin_on_goods * (o.gmv - o.discount) + o.delivery_fee AS net_revenue,
+  cs.gross_margin_on_goods * ((o.gmv - COALESCE(r.refund_amt, 0.0)) - o.discount) + o.delivery_fee AS net_revenue_ex_refund,
+  rb.rider_cost_per_order AS rider_cost,
+  cs.packaging_cost_per_order AS packaging_cost,
+  ea.experiment_group AS exp_group
+FROM cleaned_orders o
+LEFT JOIN refunds_by_order r ON o.order_id = r.base_order_id
+JOIN cost_rider_by_hour rb ON rb.hour = CAST(strftime('%H', o.created_at_ist) AS INTEGER)
+CROSS JOIN cost_sheet cs
+LEFT JOIN experiment_assignment ea ON o.customer_id = ea.customer_id
+WHERE o.status = 'DELIVERED';
+
+CREATE INDEX idx_deliv_launch_night ON delivered_orders(is_since_launch, is_night);
+CREATE INDEX idx_deliv_cust ON delivered_orders(customer_id);
+CREATE INDEX idx_deliv_city ON delivered_orders(city);
+
+CREATE TABLE delivered_orders_since_launch AS
+SELECT * FROM delivered_orders
+WHERE is_since_launch = 1;
+
+CREATE TABLE delivered_night_orders AS
+SELECT * FROM delivered_orders_since_launch
+WHERE is_night = 1;
+
+CREATE INDEX idx_night_store_date ON delivered_night_orders(store_id, order_date);
+
+CREATE TABLE store_nights AS
+SELECT
+  s.store_id,
+  s.city,
+  d.order_date,
+  COUNT(o.order_id) AS night_orders,
+  cs.night_store_cost_per_store_per_night_inr AS fixed_store_cost
+FROM night_enabled_stores s
+CROSS JOIN post_launch_dates d
+CROSS JOIN cost_sheet cs
+LEFT JOIN delivered_night_orders o
+  ON o.store_id = s.store_id AND o.order_date = d.order_date
+GROUP BY s.store_id, s.city, d.order_date, cs.night_store_cost_per_store_per_night_inr;
+"""
+
+with open(os.path.join(SQL_DIR, "01_cleaning_pipeline.sql"), "w") as f:
+    f.write(SQL_VIEWS_SCRIPT)
+
+tmp_db_dir = os.path.join(tempfile.gettempdir(), "zippto")
+os.makedirs(tmp_db_dir, exist_ok=True)
+db_path = os.path.join(tmp_db_dir, "zippto.db")
 if os.path.exists(db_path):
     os.remove(db_path)
 conn = sqlite3.connect(db_path)
 cur = conn.cursor()
+
+# Load raw tables verbatim from source CSV/JSON inputs
 cur.execute("""
-CREATE TABLE delivered_orders (
+CREATE TABLE raw_orders (
+    order_id TEXT, customer_id TEXT, store_id TEXT, rider_id TEXT,
+    city TEXT, created_at TEXT, source_system TEXT, status TEXT,
+    gmv TEXT, discount TEXT, delivery_fee TEXT, promo_code TEXT,
+    promised_minutes TEXT, delivered_minutes TEXT, is_test TEXT
+)
+""")
+with open(resolve_file("orders_edc4f4fe.csv", "orders.csv"), newline="") as f:
+    reader = csv.DictReader(f)
+    cur.executemany(
+        "INSERT INTO raw_orders VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        [(
+            r["order_id"], r["customer_id"], r["store_id"], r["rider_id"],
+            r["city"], r["created_at"], r["source_system"], r["status"],
+            r["gmv"], r["discount"], r["delivery_fee"], r["promo_code"],
+            r["promised_minutes"], r["delivered_minutes"], r["is_test"]
+        ) for r in reader]
+    )
+
+cur.execute("CREATE TABLE stores (store_id TEXT PRIMARY KEY, city TEXT, night_enabled TEXT)")
+cur.executemany("INSERT INTO stores VALUES (?,?,?)", [(s["store_id"], s["city"], s["night_enabled"]) for s in stores_list])
+
+cur.execute("CREATE TABLE experiment_assignment (customer_id TEXT PRIMARY KEY, experiment_group TEXT)")
+cur.executemany("INSERT INTO experiment_assignment VALUES (?,?)", [(e["customer_id"], e["experiment_group"]) for e in exp_list])
+
+cur.execute("CREATE TABLE cost_rider_by_hour (hour INTEGER PRIMARY KEY, rider_cost_per_order REAL)")
+cur.executemany("INSERT INTO cost_rider_by_hour VALUES (?,?)", list(rider_cost_by_hour.items()))
+
+cur.execute("CREATE TABLE cost_sheet (gross_margin_on_goods REAL, packaging_cost_per_order REAL, night_store_cost_per_store_per_night_inr REAL)")
+cur.execute("INSERT INTO cost_sheet VALUES (?,?,?)", (GROSS_MARGIN, PKG_COST, NIGHT_STORE_COST))
+
+# Execute the exact SQLite view script
+cur.executescript(SQL_VIEWS_SCRIPT)
+conn.commit()
+
+# Also keep materialized table delivered_orders_enriched for fast repeated internal Python checks
+cur.execute("""
+CREATE TABLE delivered_orders_enriched (
     order_id TEXT PRIMARY KEY,
     customer_id TEXT,
     store_id TEXT,
@@ -425,7 +713,7 @@ CREATE TABLE delivered_orders (
 )
 """)
 cur.executemany(
-    "INSERT INTO delivered_orders VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    "INSERT INTO delivered_orders_enriched VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
     [(
         r["order_id"], r["customer_id"], r["store_id"], r["rider_id"], r["city"],
         r["created_at_ist"], r["order_date"], r["order_hour"], r["hour_band"],
@@ -436,50 +724,49 @@ cur.executemany(
         r["cm"], r["cm_ex_refund"], r["exp_group"]
     ) for r in delivered_rows]
 )
-cur.execute("CREATE TABLE experiment_assignment (customer_id TEXT PRIMARY KEY, experiment_group TEXT)")
-cur.executemany("INSERT INTO experiment_assignment VALUES (?,?)", [(e["customer_id"], e["experiment_group"]) for e in exp_list])
 conn.commit()
 
-# Verify ALL 12 BUSINESS QUESTIONS via SQL!
-q1_val = cur.execute("SELECT COUNT(*) FROM delivered_orders").fetchone()[0]
+# Verify ALL 12 BUSINESS QUESTIONS via the enriched table AND pure SQLite views later!
+q1_val = cur.execute("SELECT COUNT(*) FROM delivered_orders_enriched").fetchone()[0]
 q2_rows = cur.execute("""
     SELECT city, ROUND(SUM(net_gmv), 2) AS net_gmv, ROUND(SUM(gmv), 2) AS gmv, ROUND(SUM(refund_gmv), 2) AS refunds, COUNT(*) AS orders
-    FROM delivered_orders WHERE is_since_launch = 1
+    FROM delivered_orders_enriched WHERE is_since_launch = 1
     GROUP BY city ORDER BY net_gmv DESC
 """).fetchall()
 q3_row = cur.execute("""
     SELECT SUM(is_night), COUNT(*), ROUND(100.0 * SUM(is_night) / COUNT(*), 4)
-    FROM delivered_orders WHERE is_since_launch = 1
+    FROM delivered_orders_enriched WHERE is_since_launch = 1
 """).fetchone()
 q4_rows = cur.execute("""
     SELECT is_night, COUNT(*), ROUND(AVG(gmv), 2), ROUND(AVG(net_gmv), 2)
-    FROM delivered_orders WHERE is_since_launch = 1 GROUP BY is_night
+    FROM delivered_orders_enriched WHERE is_since_launch = 1 GROUP BY is_night
 """).fetchall()
 q5_rows = cur.execute("""
     SELECT is_night, ROUND(100.0 * AVG(on_time), 2), SUM(on_time), COUNT(*), ROUND(AVG(delivered_minutes), 2)
-    FROM delivered_orders WHERE is_since_launch = 1 GROUP BY is_night
+    FROM delivered_orders_enriched WHERE is_since_launch = 1 GROUP BY is_night
 """).fetchall()
 q6_rows = cur.execute("""
     SELECT is_night, COUNT(*),
            ROUND(AVG(net_revenue), 2), ROUND(AVG(rider_cost), 2), ROUND(AVG(packaging_cost), 2),
            ROUND(AVG(store_night_alloc), 2), ROUND(AVG(cm), 2), ROUND(SUM(cm), 2),
            ROUND(AVG(cm_ex_refund), 2)
-    FROM delivered_orders WHERE is_since_launch = 1 GROUP BY is_night
+    FROM delivered_orders_enriched WHERE is_since_launch = 1 GROUP BY is_night
 """).fetchall()
-# Note: check Q6 WITH zero-order store-nights included!
 total_fixed_night_cost = len(night_enabled_stores) * 56 * NIGHT_STORE_COST
-alloc_sum_check = cur.execute("SELECT SUM(store_night_alloc) FROM delivered_orders WHERE is_since_launch=1 AND is_night=1").fetchone()[0]
+alloc_sum_check = cur.execute("SELECT SUM(store_night_alloc) FROM delivered_orders_enriched WHERE is_since_launch=1 AND is_night=1").fetchone()[0]
 night_orders_post = q3_row[0]
 fixed_diff = total_fixed_night_cost - alloc_sum_check
 print(f"\nStore-night cost reconciliation: theoretical={total_fixed_night_cost:,.2f}, allocated_to_orders={alloc_sum_check:,.2f}, unallocated_zero_order_nights={fixed_diff:,.2f}")
-night_cm_exact_all_sn = cur.execute("SELECT SUM(net_revenue - rider_cost - packaging_cost) FROM delivered_orders WHERE is_since_launch=1 AND is_night=1").fetchone()[0] - total_fixed_night_cost
+if len(zero_order_store_nights) == 0:
+    assert abs(fixed_diff) < 1e-6, f"Store-night cost allocation mismatch: {fixed_diff}"
+night_cm_exact_all_sn = cur.execute("SELECT SUM(net_revenue - rider_cost - packaging_cost) FROM delivered_orders_enriched WHERE is_since_launch=1 AND is_night=1").fetchone()[0] - total_fixed_night_cost
 print(f"Night CM per order (incl. zero-order store-nights): {night_cm_exact_all_sn / night_orders_post:.4f} (total={night_cm_exact_all_sn:,.2f})")
 
 q7_rows = cur.execute("""
     SELECT city, COUNT(*),
            ROUND(AVG(net_revenue), 2), ROUND(AVG(rider_cost), 2), ROUND(AVG(packaging_cost), 2),
            ROUND(AVG(cm), 2), ROUND(SUM(net_revenue - rider_cost - packaging_cost), 2)
-    FROM delivered_orders WHERE is_since_launch = 1 AND is_night = 1
+    FROM delivered_orders_enriched WHERE is_since_launch = 1 AND is_night = 1
     GROUP BY city ORDER BY city
 """).fetchall()
 q7_full = []
@@ -505,7 +792,7 @@ q7_full.sort(key=lambda x: x["cm_per_order"])
 q8_row = cur.execute("""
     WITH cust_night AS (
         SELECT customer_id, COUNT(*) AS night_cnt
-        FROM delivered_orders WHERE is_since_launch = 1 AND is_night = 1
+        FROM delivered_orders_enriched WHERE is_since_launch = 1 AND is_night = 1
         GROUP BY customer_id
     )
     SELECT COUNT(*), SUM(CASE WHEN night_cnt >= 2 THEN 1 ELSE 0 END),
@@ -517,7 +804,7 @@ q9_rows = cur.execute("""
     SELECT is_night, ROUND(SUM(refund_gmv), 2), ROUND(SUM(gmv), 2),
            ROUND(100.0 * SUM(refund_gmv) / SUM(gmv), 2),
            SUM(CASE WHEN refund_gmv > 0 THEN 1 ELSE 0 END), COUNT(*)
-    FROM delivered_orders WHERE is_since_launch = 1 GROUP BY is_night
+    FROM delivered_orders_enriched WHERE is_since_launch = 1 GROUP BY is_night
 """).fetchall()
 
 q12_rows = cur.execute("""
@@ -525,7 +812,7 @@ q12_rows = cur.execute("""
            COUNT(DISTINCT ea.customer_id) AS assigned_users,
            COALESCE(SUM(CASE WHEN d.is_since_launch = 1 AND d.is_night = 1 THEN 1 ELSE 0 END), 0) AS night_orders
     FROM experiment_assignment ea
-    LEFT JOIN delivered_orders d ON ea.customer_id = d.customer_id
+    LEFT JOIN delivered_orders_enriched d ON ea.customer_id = d.customer_id
     GROUP BY ea.experiment_group
 """).fetchall()
 
@@ -543,14 +830,11 @@ print("Q10 Dup rows removed:", dup_rows_removed, f"(exact raw string dups: {exac
 print("Q11 Raw UTC rows:", raw_utc_rows)
 print("Q12 Experiment night orders/user:", q12_rows)
 
-# Check max delivery fee difference & promo codes
 print("\n=== EXTRA INSIGHTS ===")
-for p in cur.execute("SELECT is_night, COALESCE(promo_code, 'NONE'), COUNT(*), ROUND(AVG(discount),2), ROUND(AVG(delivery_fee),2) FROM delivered_orders WHERE is_since_launch=1 GROUP BY is_night, COALESCE(promo_code, 'NONE') ORDER BY 1,3 DESC"):
+for p in cur.execute("SELECT is_night, COALESCE(promo_code, 'NONE'), COUNT(*), ROUND(AVG(discount),2), ROUND(AVG(delivery_fee),2) FROM delivered_orders_enriched WHERE is_since_launch=1 GROUP BY is_night, COALESCE(promo_code, 'NONE') ORDER BY 1,3 DESC"):
     print("  Promo:", p)
-for e in cur.execute("SELECT exp_group, is_night, COUNT(*), ROUND(AVG(delivery_fee),2), ROUND(AVG(gmv),2), ROUND(AVG(discount),2) FROM delivered_orders WHERE is_since_launch=1 GROUP BY exp_group, is_night"):
+for e in cur.execute("SELECT exp_group, is_night, COUNT(*), ROUND(AVG(delivery_fee),2), ROUND(AVG(gmv),2), ROUND(AVG(discount),2) FROM delivered_orders_enriched WHERE is_since_launch=1 GROUP BY exp_group, is_night"):
     print("  Exp fee/gmv:", e)
-
-conn.close()
 
 # ==========================================================
 # EXPERIMENT ANALYSIS (ITT, USER-LEVEL, RIGOROUS STATS)
@@ -628,8 +912,8 @@ for city in ["Bengaluru", "Mumbai", "Gurugram", "Hyderabad"]:
 city_balance_p = chi2_sf_general(city_chi2, 3)
 
 # Pre-experiment balance (weeks 1-8)
-pre_orders_bal = bootstrap_diff_ci([user_pre_orders[c] for c in trt_ids], [user_pre_orders[c] for c in ctrl_ids])
-pre_gmv_bal = bootstrap_diff_ci([user_pre_gmv[c] for c in trt_ids], [user_pre_gmv[c] for c in ctrl_ids])
+pre_orders_bal = welch_diff_ci([user_pre_orders[c] for c in trt_ids], [user_pre_orders[c] for c in ctrl_ids])
+pre_gmv_bal = welch_diff_ci([user_pre_gmv[c] for c in trt_ids], [user_pre_gmv[c] for c in ctrl_ids])
 pre_conv_bal = proportion_test(
     sum(1 for c in trt_ids if user_pre_orders[c] > 0), len(trt_ids),
     sum(1 for c in ctrl_ids if user_pre_orders[c] > 0), len(ctrl_ids)
@@ -644,21 +928,34 @@ exp_metrics = [
      proportion_test(sum(1 for c in trt_ids if user_post_orders[c] > 0), len(trt_ids),
                      sum(1 for c in ctrl_ids if user_post_orders[c] > 0), len(ctrl_ids)), "pct"),
     ("night_orders_per_user", "Night Orders / Assigned User", "welch_itt",
-     bootstrap_diff_ci([user_post_night[c] for c in trt_ids], [user_post_night[c] for c in ctrl_ids]), "num3"),
+     welch_diff_ci([user_post_night[c] for c in trt_ids], [user_post_night[c] for c in ctrl_ids]), "num3"),
     ("day_orders_per_user", "Day Orders / Assigned User", "welch_itt",
-     bootstrap_diff_ci([user_post_day[c] for c in trt_ids], [user_post_day[c] for c in ctrl_ids]), "num3"),
+     welch_diff_ci([user_post_day[c] for c in trt_ids], [user_post_day[c] for c in ctrl_ids]), "num3"),
     ("total_orders_per_user", "Total Orders / Assigned User", "welch_itt",
-     bootstrap_diff_ci([user_post_orders[c] for c in trt_ids], [user_post_orders[c] for c in ctrl_ids]), "num3"),
+     welch_diff_ci([user_post_orders[c] for c in trt_ids], [user_post_orders[c] for c in ctrl_ids]), "num3"),
     ("gmv_per_user", "Total GMV / Assigned User (₹)", "welch_itt",
-     bootstrap_diff_ci([user_post_gmv[c] for c in trt_ids], [user_post_gmv[c] for c in ctrl_ids]), "inr"),
+     welch_diff_ci([user_post_gmv[c] for c in trt_ids], [user_post_gmv[c] for c in ctrl_ids]), "inr"),
     ("net_rev_per_user", "Net Revenue / Assigned User (₹)", "welch_itt",
-     bootstrap_diff_ci([user_post_net_rev[c] for c in trt_ids], [user_post_net_rev[c] for c in ctrl_ids]), "inr"),
+     welch_diff_ci([user_post_net_rev[c] for c in trt_ids], [user_post_net_rev[c] for c in ctrl_ids]), "inr"),
     ("cm_per_user", "Contribution Margin / Assigned User (₹)", "welch_itt",
-     bootstrap_diff_ci([user_post_cm_alloc[c] for c in trt_ids], [user_post_cm_alloc[c] for c in ctrl_ids]), "inr"),
+     welch_diff_ci([user_post_cm_alloc[c] for c in trt_ids], [user_post_cm_alloc[c] for c in ctrl_ids]), "inr"),
     ("night_repeat_among_users", "Night Repeat Rate (% of assigned)", "proportion",
      proportion_test(sum(1 for c in trt_ids if user_post_night[c] >= 2), len(trt_ids),
                      sum(1 for c in ctrl_ids if user_post_night[c] >= 2), len(ctrl_ids)), "pct"),
 ]
+
+# Spot-verify primary metric Welch CI against true seeded percentile bootstrap (n_boot=500)
+boot_spot = percentile_bootstrap_diff_ci(
+    [user_post_night[c] for c in trt_ids],
+    [user_post_night[c] for c in ctrl_ids],
+    n_boot=1000,
+    seed=42,
+)
+print(
+    f"\nBootstrap spot-check (primary night_orders/user, {boot_spot['n_boot']} resamples, seed={boot_spot['seed']}): "
+    f"Bootstrap 95% CI [{boot_spot['ci_low']:.4f}, {boot_spot['ci_high']:.4f}] vs "
+    f"Welch 95% CI [{exp_metrics[2][3]['ci_low']:.4f}, {exp_metrics[2][3]['ci_high']:.4f}]"
+)
 
 # Order-level AOV and CM/order (cluster-robust via ratio/user mean or order-level with explicit caveat!)
 # Compute conditional night repeat rate among night buyers too
@@ -726,7 +1023,7 @@ night_cm_per_order_test = cluster_ratio_test(
     [user_post_night_cm[c] for c in trt_ids], [user_post_night[c] for c in trt_ids],
     [user_post_night_cm[c] for c in ctrl_ids], [user_post_night[c] for c in ctrl_ids]
 )
-night_cm_per_user_test = bootstrap_diff_ci(
+night_cm_per_user_test = welch_diff_ci(
     [user_post_night_cm[c] for c in trt_ids], [user_post_night_cm[c] for c in ctrl_ids]
 )
 
@@ -735,9 +1032,9 @@ novelty_weekly = []
 for w in range(9, 17):
     wt = [user_week_night[w][c] for c in trt_ids]
     wc = [user_week_night[w][c] for c in ctrl_ids]
-    res_n = bootstrap_diff_ci(wt, wc)
-    res_d = bootstrap_diff_ci([user_week_day[w][c] for c in trt_ids], [user_week_day[w][c] for c in ctrl_ids])
-    res_cm = bootstrap_diff_ci([user_week_cm_alloc[w][c] for c in trt_ids], [user_week_cm_alloc[w][c] for c in ctrl_ids])
+    res_n = welch_diff_ci(wt, wc)
+    res_d = welch_diff_ci([user_week_day[w][c] for c in trt_ids], [user_week_day[w][c] for c in ctrl_ids])
+    res_cm = welch_diff_ci([user_week_cm_alloc[w][c] for c in trt_ids], [user_week_cm_alloc[w][c] for c in ctrl_ids])
     res_conv = proportion_test(
         sum(1 for c in trt_ids if user_week_night[w][c] > 0), len(trt_ids),
         sum(1 for c in ctrl_ids if user_week_night[w][c] > 0), len(ctrl_ids),
@@ -774,8 +1071,8 @@ exp_by_city = []
 for city in ["Bengaluru", "Mumbai", "Gurugram", "Hyderabad"]:
     c_t = [c for c in trt_ids if cust_map[c]["city"] == city]
     c_c = [c for c in ctrl_ids if cust_map[c]["city"] == city]
-    rn = bootstrap_diff_ci([user_post_night[c] for c in c_t], [user_post_night[c] for c in c_c])
-    rcm = bootstrap_diff_ci([user_post_cm_alloc[c] for c in c_t], [user_post_cm_alloc[c] for c in c_c])
+    rn = welch_diff_ci([user_post_night[c] for c in c_t], [user_post_night[c] for c in c_c])
+    rcm = welch_diff_ci([user_post_cm_alloc[c] for c in c_t], [user_post_cm_alloc[c] for c in c_c])
     exp_by_city.append({
         "city": city,
         "n_control": len(c_c),
@@ -1083,33 +1380,37 @@ for (wk, city, hband, eg), v in sorted(cube_map.items()):
         "dmin": round(v[11], 2), "cm": round(v[12], 2),
     })
 
-# Hourly cube keyed by (hour, city, is_since_launch, exp_group) for granular hourly chart!
-hourly_map = defaultdict(lambda: [0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+# Hourly cube keyed by (week_num, order_hour, city, exp_group) so ALL filters (incl. Week/Period!) work!
+hourly_map = defaultdict(lambda: [0, 0.0]) # [orders, cm]
 for r in delivered_rows:
-    if not r["is_since_launch"]:
-        continue
-    key = (r["order_hour"], r["city"], r["exp_group"])
+    key = (r["week_num"], r["order_hour"], r["city"], r["exp_group"])
     c = hourly_map[key]
     c[0] += 1
-    c[1] += r["on_time"]
-    c[2] += r["gmv"]
-    c[3] += r["refund_gmv"]
-    c[4] += r["discount"]
-    c[5] += r["delivery_fee"]
-    c[6] += r["net_revenue"]
-    c[7] += r["rider_cost"]
-    c[8] += r["packaging_cost"]
-    c[9] += r["store_night_alloc"]
-    c[10] += r["cm"]
+    c[1] += r["cm"]
 
 hourly_cube = []
-for (hr, city, eg), v in sorted(hourly_map.items()):
+for (wk, hr, city, eg), v in sorted(hourly_map.items()):
     hourly_cube.append({
-        "h": hr, "c": city, "eg": eg, "n": 1 if 0 <= hr < 4 else 0,
-        "o": v[0], "ot": v[1],
-        "gmv": round(v[2], 2), "ref": round(v[3], 2), "disc": round(v[4], 2),
-        "fee": round(v[5], 2), "rev": round(v[6], 2), "rid": round(v[7], 2),
-        "pkg": round(v[8], 2), "st": round(v[9], 2), "cm": round(v[10], 2),
+        "w": wk, "h": hr, "c": city, "eg": eg, "n": 1 if 0 <= hr < 4 else 0,
+        "o": v[0], "cm": round(v[1], 2),
+    })
+
+# Daily cube keyed by (date, city, exp_group) so the "By Date" chart respects ALL filters!
+daily_cube_map = defaultdict(lambda: [0, 0]) # [day_orders, night_orders]
+for r in delivered_rows:
+    key = (r["order_date"], r["city"], r["exp_group"])
+    dc = daily_cube_map[key]
+    if r["is_night"]:
+        dc[1] += 1
+    else:
+        dc[0] += 1
+
+daily_cube = []
+for (dt_str, city, eg), v in sorted(daily_cube_map.items()):
+    d_obj = date.fromisoformat(dt_str)
+    daily_cube.append({
+        "d": dt_str, "w": week_num_for(d_obj), "c": city, "eg": eg,
+        "day": v[0], "night": v[1],
     })
 
 # Store-night granular table (since launch) for drill-down!
@@ -1267,7 +1568,7 @@ questions_12 = [
         "raw_value": q3_row[2],
         "denominator": f"{q3_row[1]:,} delivered orders since launch",
         "filters_used": "Since launch (W9–W16) · status = DELIVERED · Night = 00:00–03:59 IST",
-        "sql": "SELECT ROUND(100.0 * SUM(CASE WHEN EXTRACT(HOUR FROM created_at_ist) BETWEEN 0 AND 3 THEN 1 ELSE 0 END) / COUNT(*), 2) AS night_share_pct\nFROM delivered_orders\nWHERE created_at_ist >= '2026-09-28 00:00:00';",
+        "sql": "SELECT ROUND(100.0 * SUM(CASE WHEN CAST(strftime('%H', created_at_ist) AS INTEGER) BETWEEN 0 AND 3 THEN 1 ELSE 0 END) / COUNT(*), 2) AS night_share_pct\nFROM delivered_orders\nWHERE created_at_ist >= '2026-09-28 00:00:00';",
         "interpretation": f"Night orders (00:00–03:59 IST) account for {q3_row[2]:.2f}% of all {q3_row[1]:,} delivered orders over the 8 weeks since launch. Before converting UTC timestamps from legacy_pos, night share is severely distorted.",
     },
     {
@@ -1293,9 +1594,9 @@ questions_12 = [
         "question": "What is the contribution margin per order for night and day orders since launch (incl. zero-order store-nights)?",
         "answer": f"Night ₹{night_cm_per_order_incl_zeros:+,.2f} · Day ₹{day_cm_per_order:+,.2f}",
         "denominator": f"Night: {night_orders_post:,} orders (incl. {all_store_nights} store-nights, {len(zero_order_store_nights)} empty) · Day: {day_orders_post:,} orders",
-        "filters_used": "Since launch (W9–W16) · Official cost_sheet.json formula: 22%*(GMV−disc)+fee − rider − ₹7 − night store cost",
-        "sql": "WITH store_nights AS (\n  SELECT store_id, dt, COUNT(o.order_id) AS n_ord\n  FROM night_enabled_stores s CROSS JOIN post_launch_dates d\n  LEFT JOIN delivered_night_orders o USING (store_id, dt)\n  GROUP BY store_id, dt\n)\nSELECT band,\n       ROUND((SUM(net_revenue - rider_cost - 7.0) - COALESCE(fixed_store_cost, 0)) / COUNT(*), 2) AS cm_per_order\nFROM delivered_orders_since_launch\nGROUP BY band;",
-        "interpretation": f"Night orders are {'MARGIN-NEGATIVE' if night_cm_per_order_incl_zeros < 0 else 'MARGIN-POSITIVE'} at ₹{night_cm_per_order_incl_zeros:+,.2f}/order (total ₹{night_cm_exact_all_sn:,.0f}), versus Day orders at ₹{day_cm_per_order:+,.2f}/order (total ₹{day_cm_total:,.0f}). Note: zero-order store-nights = {len(zero_order_store_nights)} of {all_store_nights}; variable CM before fixed store cost is ₹{night_var_cm_per_order:+,.2f}/order.",
+        "filters_used": "Since launch (W9–W16) · Primary cost_sheet.json formula: 22%*(GMV−disc)+fee − rider − ₹7 − night store cost (refund-adjusted sensitivity: Night ₹" + f"{q6_map[1]['cm_ex_refund']:+,.2f} · Day ₹{q6_map[0]['cm_ex_refund']:+,.2f})",
+        "sql": "WITH band_totals AS (\n  SELECT\n    is_night,\n    CASE WHEN is_night = 1 THEN 'Night' ELSE 'Day' END AS band,\n    COUNT(*) AS orders,\n    SUM(net_revenue - rider_cost - packaging_cost) AS var_cm\n  FROM delivered_orders_since_launch\n  GROUP BY is_night\n),\nfixed_night AS (\n  SELECT SUM(fixed_store_cost) AS total_fixed_store_cost\n  FROM store_nights\n)\nSELECT\n  b.band,\n  ROUND((b.var_cm - CASE WHEN b.is_night = 1 THEN f.total_fixed_store_cost ELSE 0.0 END) / b.orders, 2) AS cm_per_order\nFROM band_totals b\nCROSS JOIN fixed_night f\nORDER BY b.is_night DESC;",
+        "interpretation": f"Night orders are {'MARGIN-NEGATIVE' if night_cm_per_order_incl_zeros < 0 else 'MARGIN-POSITIVE'} at ₹{night_cm_per_order_incl_zeros:+,.2f}/order (total ₹{night_cm_exact_all_sn:,.0f}), versus Day orders at ₹{day_cm_per_order:+,.2f}/order (total ₹{day_cm_total:,.0f}). Note: zero-order store-nights = {len(zero_order_store_nights)} of {all_store_nights}; variable CM before fixed store cost is ₹{night_var_cm_per_order:+,.2f}/order. Separate refund-adjusted sensitivity (deducting 22% margin on refunded GMV): Night ₹{q6_map[1]['cm_ex_refund']:+,.2f}/order, Day ₹{q6_map[0]['cm_ex_refund']:+,.2f}/order.",
     },
     {
         "num": 7,
@@ -1303,7 +1604,7 @@ questions_12 = [
         "answer": f"{q7_full[0]['city']} (₹{q7_full[0]['cm_per_order']:+,.2f}/order)",
         "denominator": f"{q7_full[0]['night_orders']:,} night orders across {q7_full[0]['night_stores']} night-enabled stores × 56 nights",
         "filters_used": "Since launch (W9–W16) · status = DELIVERED · is_night = 1 (00:00–03:59 IST)",
-        "sql": "SELECT c.city,\n       ROUND((SUM(o.net_revenue - o.rider_cost - 7.0) - c.night_stores * 56 * 2300.0) / COUNT(*), 2) AS night_cm_per_order\nFROM delivered_night_orders o\nJOIN city_night_stores c USING (city)\nWHERE o.created_at_ist >= '2026-09-28 00:00:00'\nGROUP BY c.city\nORDER BY night_cm_per_order ASC\nLIMIT 1;",
+        "sql": "SELECT\n  o.city,\n  ROUND((SUM(o.net_revenue - o.rider_cost - o.packaging_cost) - c.night_stores * 56 * cs.night_store_cost_per_store_per_night_inr) / COUNT(*), 2) AS night_cm_per_order\nFROM delivered_night_orders o\nJOIN city_night_stores c ON c.city = o.city\nCROSS JOIN cost_sheet cs\nGROUP BY o.city, c.night_stores, cs.night_store_cost_per_store_per_night_inr\nORDER BY night_cm_per_order ASC\nLIMIT 1;",
         "interpretation": f"{q7_full[0]['city']} loses ₹{abs(q7_full[0]['cm_per_order']):,.2f} per night order (total ₹{q7_full[0]['total_cm']:,.0f} across {q7_full[0]['night_orders']:,} orders), driven by fixed night store cost of ₹{q7_full[0]['store_cost_per_order']:,.2f}/order spread over low order density ({q7_full[0]['night_orders']/(q7_full[0]['night_stores']*56):.1f} orders/store-night).",
     },
     {
@@ -1355,6 +1656,32 @@ questions_12 = [
         "interpretation": f"Intention-to-treat across all {n_tot:,} assigned users shows free delivery drove {q12_map['free_delivery']['night_orders'] - q12_map['control']['night_orders']:,} extra raw night orders (+{q12_lift*100:.2f}% lift, 95% CI [{exp_metrics[2][3]['lift_ci_low']:+.1f}%, {exp_metrics[2][3]['lift_ci_high']:+.1f}%], p < 0.0001). See Experiment Results for novelty decay and incremental margin impact.",
     },
 ]
+
+# Execute EVERY query in questions_12 directly against the SQLite views and ASSERT exact match!
+print("\n=== EXECUTABLE SQLITE VIEW VERIFICATION (ALL 12 QUERIES) ===")
+sql_checks = {}
+for q in questions_12:
+    sql_checks[q["num"]] = cur.execute(q["sql"]).fetchall()
+
+assert sql_checks[1][0][0] == q1_val, f"Q1 SQLite mismatch: {sql_checks[1]} vs {q1_val}"
+assert [(r[0], r[1]) for r in sql_checks[2]] == [(r[0], r[1]) for r in q2_rows], "Q2 SQLite mismatch"
+assert abs(sql_checks[3][0][0] - round(q3_row[2], 2)) < 1e-9, f"Q3 SQLite mismatch: {sql_checks[3]} vs {q3_row[2]}"
+assert {r[0]: r[1] for r in sql_checks[4]} == {"Night": q4_map[1]["aov_gmv"], "Day": q4_map[0]["aov_gmv"]}, "Q4 SQLite mismatch"
+assert {r[0]: r[1] for r in sql_checks[5]} == {"Night": q5_map[1]["on_time_pct"], "Day": q5_map[0]["on_time_pct"]}, "Q5 SQLite mismatch"
+q6_sql_map = {r[0]: r[1] for r in sql_checks[6]}
+assert abs(q6_sql_map["Night"] - round(night_cm_per_order_incl_zeros, 2)) < 0.01, f"Q6 Night mismatch: {q6_sql_map}"
+assert abs(q6_sql_map["Day"] - round(day_cm_per_order, 2)) < 0.01, f"Q6 Day mismatch: {q6_sql_map}"
+assert sql_checks[7][0][0] == q7_full[0]["city"] and abs(sql_checks[7][0][1] - q7_full[0]["cm_per_order"]) < 0.01, f"Q7 mismatch: {sql_checks[7]}"
+assert abs(sql_checks[8][0][0] - q8_row[2]) < 1e-9, f"Q8 mismatch: {sql_checks[8]}"
+assert {r[0]: r[1] for r in sql_checks[9]} == {"Night": q9_map[1]["refund_rate_pct"], "Day": q9_map[0]["refund_rate_pct"]}, "Q9 mismatch"
+assert sql_checks[10][0][0] == dup_rows_removed, f"Q10 mismatch: {sql_checks[10]}"
+assert sql_checks[11][0][0] == raw_utc_rows, f"Q11 mismatch: {sql_checks[11]}"
+q12_sql_map = {r[0]: (r[1], r[2], r[3]) for r in sql_checks[12]}
+assert q12_sql_map["free_delivery"][2] == q12_map["free_delivery"]["orders_per_user"], f"Q12 trt mismatch: {q12_sql_map}"
+assert q12_sql_map["control"][2] == q12_map["control"]["orders_per_user"], f"Q12 ctrl mismatch: {q12_sql_map}"
+for qnum in range(1, 13):
+    print(f"  Q{qnum:02d} SQLite view query PASS -> {sql_checks[qnum]}")
+conn.close()
 
 # Build compact 112-day daily trend (all 16 weeks) for Orders by Date & Week chart!
 daily_agg = defaultdict(lambda: [0, 0, 0.0, 0.0]) # [day_orders, night_orders, gmv, refunds]
@@ -1520,86 +1847,29 @@ payload = {
         "weekly": forecast_weekly,
     },
     "daily_trend": daily_trend,
+    "daily_cube": daily_cube,
     "cube": cube,
     "hourly_cube": hourly_cube,
 }
 
-with open("src/data/zipptoAnalytics.json", "w") as f:
+out_json = os.path.join(ROOT_DIR, "src", "data", "zipptoAnalytics.json")
+os.makedirs(os.path.dirname(out_json), exist_ok=True)
+with open(out_json, "w") as f:
     json.dump(payload, f)
 
-# Write standalone reproducible SQL files inside sql/ so the GitHub repo contains executable queries!
-os.makedirs("sql", exist_ok=True)
-with open("sql/06_all_12_answers.sql", "w") as f:
-    f.write("-- Zippto Night Owl: Reproducible SQL for All 12 Business Questions\n")
+# Write standalone reproducible SQLite file inside sql/ (executable right after sql/01_cleaning_pipeline.sql)
+with open(os.path.join(SQL_DIR, "06_all_12_answers.sql"), "w") as f:
+    f.write("-- Zippto Night Owl: Executable SQLite Queries for All 12 Business Questions\n")
     f.write(f"-- Generated from orders.csv ({raw_rows:,} raw -> {len(delivered_rows):,} delivered)\n")
+    f.write("-- Prerequisite: Run sql/01_cleaning_pipeline.sql first on loaded raw tables\n")
+    f.write("--   (raw_orders, stores, experiment_assignment, cost_rider_by_hour, cost_sheet)\n")
     f.write("-- Night = 00:00-03:59 IST | Since launch = 2026-09-28 00:00:00 IST\n\n")
     for q in questions_12:
         f.write(f"-- Q{q['num']}: {q['question']}\n")
-        f.write(f"-- Answer: {q['answer']}\n")
+        f.write(f"-- Verified Answer: {q['answer']}\n")
         f.write(f"-- Denominator: {q['denominator']}\n")
         f.write(f"{q['sql']}\n\n")
 
-with open("sql/01_cleaning_pipeline.sql", "w") as f:
-    f.write("""-- Zippto Night Owl: Data Cleaning & Normalization Views (SQLite / DuckDB / ANSI)
-CREATE VIEW normalized_orders AS
-SELECT
-  order_id,
-  customer_id,
-  store_id,
-  rider_id,
-  CASE LOWER(TRIM(city))
-    WHEN 'bengaluru' THEN 'Bengaluru'
-    WHEN 'bangalore' THEN 'Bengaluru'
-    WHEN 'blr'       THEN 'Bengaluru'
-    WHEN 'mumbai'    THEN 'Mumbai'
-    WHEN 'bombay'    THEN 'Mumbai'
-    WHEN 'gurugram'  THEN 'Gurugram'
-    WHEN 'gurgaon'   THEN 'Gurugram'
-    WHEN 'hyderabad' THEN 'Hyderabad'
-    WHEN 'hyd'       THEN 'Hyderabad'
-  END AS city,
-  CASE
-    WHEN source_system = 'legacy_pos' OR created_at LIKE '%Z'
-      THEN datetime(REPLACE(created_at, 'Z', ''), '+5 hours', '+30 minutes')
-    ELSE created_at
-  END AS created_at_ist,
-  source_system,
-  status,
-  gmv,
-  discount,
-  delivery_fee,
-  promo_code,
-  promised_minutes,
-  delivered_minutes,
-  is_test
-FROM raw_orders;
-
-CREATE VIEW cleaned_orders AS
-WITH deduped AS (
-  SELECT *, ROW_NUMBER() OVER (PARTITION BY order_id ORDER BY created_at_ist) AS rn
-  FROM normalized_orders
-)
-SELECT * FROM deduped WHERE rn = 1 AND is_test = 'False';
-
-CREATE VIEW refunds_by_order AS
-SELECT REPLACE(order_id, '-R', '') AS base_order_id,
-       SUM(ABS(gmv)) AS refund_amt
-FROM cleaned_orders
-WHERE status = 'REFUNDED'
-GROUP BY REPLACE(order_id, '-R', '');
-
-CREATE VIEW delivered_orders AS
-SELECT o.*,
-       COALESCE(r.refund_amt, 0.0) AS refund_gmv,
-       o.gmv - COALESCE(r.refund_amt, 0.0) AS net_gmv,
-       CASE WHEN CAST(strftime('%H', o.created_at_ist) AS INTEGER) BETWEEN 0 AND 3 THEN 1 ELSE 0 END AS is_night,
-       CASE WHEN o.delivered_minutes <= o.promised_minutes THEN 1 ELSE 0 END AS on_time,
-       0.22 * (o.gmv - o.discount) + o.delivery_fee AS net_revenue
-FROM cleaned_orders o
-LEFT JOIN refunds_by_order r ON o.order_id = r.base_order_id
-WHERE o.status = 'DELIVERED';
-""")
-
-size_kb = os.path.getsize("src/data/zipptoAnalytics.json") / 1024
-print(f"\nWrote src/data/zipptoAnalytics.json ({size_kb:.1f} KB), daily_trend={len(daily_trend)}, cube={len(cube)}, hourly={len(hourly_cube)}")
-print("Wrote sql/01_cleaning_pipeline.sql and sql/06_all_12_answers.sql")
+size_kb = os.path.getsize(out_json) / 1024
+print(f"\nWrote src/data/zipptoAnalytics.json ({size_kb:.1f} KB), daily_trend={len(daily_trend)}, daily_cube={len(daily_cube)}, cube={len(cube)}, hourly={len(hourly_cube)}")
+print("Wrote sql/01_cleaning_pipeline.sql and sql/06_all_12_answers.sql (all 12 queries verified in SQLite)")

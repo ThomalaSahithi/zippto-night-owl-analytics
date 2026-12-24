@@ -151,21 +151,26 @@ export function UnitEconomicsPage({ data, filters, filteredRows, onResetFilters 
   }, [data.cube, filters.city, filters.period, filters.expGroup]);
 
   const sortedStores = useMemo(() => {
-    const list = [...data.store_night_summary];
+    const list = data.store_night_summary.filter(
+      (st) => filters.city === 'all' || st.city === filters.city
+    );
     if (storeSort === 'cm_asc') list.sort((a, b) => a.cm_per_order - b.cm_per_order);
     else if (storeSort === 'orders_desc') list.sort((a, b) => b.night_orders - a.night_orders);
     else list.sort((a, b) => a.city.localeCompare(b.city) || a.store_id.localeCompare(b.store_id));
     return list;
-  }, [data.store_night_summary, storeSort]);
+  }, [data.store_night_summary, storeSort, filters.city]);
 
   return (
     <div className="space-y-6">
       {/* Header row with Refund Sensitivity toggle */}
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
+        <div className="space-y-1">
           <h2 className="text-lg font-semibold text-white">Unit Economics &amp; Cost-Sheet Reconciliation</h2>
           <p className="text-xs text-slate-400">
-            Official rule: Net revenue = 22% × (GMV − discount) + delivery fee · Rider cost ₹34–₹58/order · Packaging ₹7 · Night store ₹2,300/store-night
+            <span className="text-slate-200 font-medium">Primary (cost_sheet.json):</span> Net revenue = 22% × (GMV − discount) + delivery fee · CM = Net rev − rider (₹34–₹58) − ₹7 pkg − ₹2,300/store-night
+          </p>
+          <p className="text-[11px] text-slate-500">
+            <span className="text-amber-300/90 font-medium">Sensitivity toggle:</span> Refund-adjusted CM deducts 22% margin loss on linked refunded GMV (22% × (GMV − refunds − discount) + fee)
           </p>
         </div>
         <div className="flex items-center gap-1 p-1 bg-[#0E1629] border border-slate-800 rounded-lg">
@@ -360,9 +365,11 @@ export function UnitEconomicsPage({ data, filters, filteredRows, onResetFilters 
       <div className="bg-[#0E1629] border border-slate-800/80 rounded-xl p-5">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
           <div>
-            <h3 className="text-sm font-semibold text-white">Store-Level Night Drill-Down (16 Night-Enabled Dark Stores)</h3>
+            <h3 className="text-sm font-semibold text-white">
+              Store-Level Night Drill-Down ({sortedStores.length} {filters.city === 'all' ? 'Night-Enabled Dark Stores' : `${filters.city} Dark Stores`})
+            </h3>
             <p className="text-xs text-slate-400">
-              896 store-nights (16 stores × 56 nights) · 0 zero-order store-nights · Fixed ₹1,28,800/store over 8 weeks
+              W9–W16 · all experiment groups · {sortedStores.length * 56} store-nights · 0 zero-order store-nights · Fixed ₹1,28,800/store over 8 weeks
             </p>
           </div>
           <div className="flex items-center gap-1 p-1 bg-[#080D1A] border border-slate-800 rounded-lg">

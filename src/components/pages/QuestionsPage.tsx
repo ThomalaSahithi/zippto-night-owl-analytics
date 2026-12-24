@@ -37,7 +37,7 @@ export function QuestionsPage({ data }: QuestionsPageProps) {
         <div>
           <h2 className="text-lg font-semibold text-white">Business Questions — All 12 Verified Answers &amp; SQL</h2>
           <p className="text-xs text-slate-400">
-            Official full-dataset baseline · Cleaned delivered orders · Night = 00:00–04:00 IST · Since launch = 28 Sep 2026 00:00 IST · Cross-verified in SQLite &amp; Python
+            Official full-dataset baseline · Cleaned delivered orders · Night = 00:00–04:00 IST · Since launch = 28 Sep 2026 00:00 IST · All 12 queries verified in SQLite
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -132,7 +132,7 @@ export function QuestionsPage({ data }: QuestionsPageProps) {
                   {isOpen && (
                     <div className="mt-4 lg:ml-9 bg-[#080D1A] border border-slate-800 rounded-lg overflow-hidden">
                       <div className="flex items-center justify-between px-3.5 py-2 border-b border-slate-800 text-[11px] text-slate-400">
-                        <span>Reproducible SQL (SQLite / DuckDB / ANSI)</span>
+                        <span>Executable SQLite SQL (run after sql/01_cleaning_pipeline.sql)</span>
                         <button
                           onClick={() => handleCopy(q.num, q.sql)}
                           className="flex items-center gap-1 text-blue-400 hover:text-blue-300 transition-colors"

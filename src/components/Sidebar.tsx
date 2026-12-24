@@ -29,7 +29,7 @@ const NAV_ITEMS: Array<{ id: PageId; label: string; group: string; icon: typeof 
   { id: 'questions', label: '12 Questions & SQL', group: 'Governance', icon: ListChecks },
   { id: 'quality', label: 'Data Quality Audit', group: 'Governance', icon: ShieldCheck },
   { id: 'memo', label: 'CFO Memo & Reports', group: 'Decision', icon: FileText },
-  { id: 'ask', label: 'Ask the Data', group: 'Decision', icon: MessageSquare },
+  { id: 'ask', label: 'Ask the Data (Rules)', group: 'Decision', icon: MessageSquare },
 ];
 
 export function Sidebar({ activePage, onSelect, mobileOpen, onCloseMobile }: SidebarProps) {

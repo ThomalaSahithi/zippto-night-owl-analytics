@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { Send, RotateCcw } from 'lucide-react';
 import type { CubeRow, FilterState, ZipptoAnalytics } from '../../types/analytics';
-import { describeFilters, formatINR, formatNum, formatPct, summarize } from '../../utils/dataEngine';
+import { describeFilters, filterHourlyCube, formatINR, formatNum, formatPct, summarize } from '../../utils/dataEngine';
 
 interface AskDataPageProps {
   data: ZipptoAnalytics;
@@ -82,7 +82,7 @@ function answerQuestion(
       headline: `Lift decayed from ${formatPct(w9.lift_pct, 2, true)} (W${w9.week}) to ${formatPct(w16.lift_pct, 2, true)} (W${w16.week})`,
       explanation: `Weekly ITT lift of Free Delivery vs Control fell across the ${nw.length} weeks: ${nw.map((w) => `W${w.week} ${formatPct(w.lift_pct, 1, true)}`).join(' → ')} (W${w16.week} 95% CI [${w16.lift_ci_low.toFixed(1)}%, ${w16.lift_ci_high.toFixed(1)}%]). Control stayed steady at ${ctrlMin.toFixed(3)}–${ctrlMax.toFixed(3)} night orders/user.`,
       filtersApplied: `All ${formatNum(data.meta.assigned_users_total)} assigned users (ITT) · Weeks 9–16 · Night (00–04 IST)`,
-      sql: `SELECT week_num, experiment_group,\n       COUNT(o.order_id) * 1.0 / COUNT(DISTINCT ea.customer_id) AS night_orders_per_user\nFROM experiment_assignment ea\nLEFT JOIN delivered_orders o ON ea.customer_id = o.customer_id AND o.is_night = 1\nWHERE o.week_num BETWEEN 9 AND 16\nGROUP BY week_num, experiment_group;`,
+      sql: `SELECT CAST((julianday(o.order_date) - julianday('2026-08-03')) / 7 AS INTEGER) + 1 AS week_num,\n       ea.experiment_group,\n       COUNT(o.order_id) * 1.0 / COUNT(DISTINCT ea.customer_id) AS night_orders_per_user\nFROM experiment_assignment ea\nLEFT JOIN delivered_night_orders o ON ea.customer_id = o.customer_id\nWHERE o.order_date >= '2026-09-28'\nGROUP BY week_num, ea.experiment_group;`,
       inScope: true,
     };
   }
@@ -123,28 +123,40 @@ function answerQuestion(
       headline: prof.map((c) => `${c.city} (${fmtL(c.fullFeeTotal)})`).join(' & ') + ' flip profitable',
       explanation: `In the Control arm (already paying the ₹25 night delivery fee), ${prof.map((c) => `${c.city} earns ${formatINR(c.ctrlCmPo, 2, true)}/order`).join(' and ')}. Restoring ₹25 across all night orders (constant-volume lower bound) flips ${prof.map((c) => `${c.city} to ${formatINR(c.fullFeeTotal, 0, true)}`).join(' and ')} over 8 weeks—while ${loss.map((c) => `${c.city} (${fmtL(c.fullFeeTotal)})`).join(' and ')} still lose cash unless dark stores are consolidated from 4 → 2 per city.`,
       filtersApplied: 'Since launch (W9–W16) · Night (00–04 IST) · Control vs Free Delivery',
-      sql: `SELECT city, experiment_group,\n       ROUND(AVG(cm), 2) AS cm_per_order,\n       ROUND(SUM(cm), 2) AS total_cm\nFROM delivered_orders\nWHERE is_since_launch = 1 AND is_night = 1\nGROUP BY city, experiment_group;`,
+      sql: `SELECT d.city, d.exp_group,\n       ROUND(SUM(d.net_revenue - d.rider_cost - d.packaging_cost - CASE WHEN sn.night_orders > 0 THEN sn.fixed_store_cost / sn.night_orders ELSE 0 END) / COUNT(*), 2) AS cm_per_order,\n       ROUND(SUM(d.net_revenue - d.rider_cost - d.packaging_cost - CASE WHEN sn.night_orders > 0 THEN sn.fixed_store_cost / sn.night_orders ELSE 0 END), 2) AS total_cm\nFROM delivered_night_orders d\nLEFT JOIN store_nights sn ON d.store_id = sn.store_id AND d.order_date = sn.order_date\nGROUP BY d.city, d.exp_group;`,
       inScope: true,
     };
   }
 
   // Best/worst hour CM
   if (/(hour|best.*margin|highest.*margin|profit.*hour)/.test(q)) {
+    const scopedHourly = filterHourlyCube(data.hourly_cube, { ...filters, band: 'all' });
     const byHour = Array.from({ length: 24 }, (_, h) => {
-      const rows = data.hourly_cube.filter((r) => r.h === h && (filters.city === 'all' || r.c === filters.city) && (filters.expGroup === 'all' || r.eg === filters.expGroup));
+      const rows = scopedHourly.filter((r) => r.h === h);
       const o = rows.reduce((s, r) => s + r.o, 0);
       const cm = rows.reduce((s, r) => s + r.cm, 0);
       return { h, o, cmPo: o > 0 ? cm / o : -Infinity };
     }).filter((x) => x.o > 0);
+    const hourScope = describeFilters({ ...filters, band: 'all' });
+    if (byHour.length === 0) {
+      return {
+        question: rawQuery,
+        headline: 'No orders match the active filter slice',
+        explanation: `There are 0 delivered orders in hourly_cube for ${hourScope}. Try switching the period or city/group filter.`,
+        filtersApplied: hourScope,
+        sql: `-- No rows matched filter scope: ${hourScope}`,
+        inScope: false,
+      };
+    }
     byHour.sort((a, b) => b.cmPo - a.cmPo);
     const best = byHour[0];
     const worst = byHour[byHour.length - 1];
     return {
       question: rawQuery,
       headline: `Best: ${String(best.h).padStart(2, '0')}:00 IST (${formatINR(best.cmPo, 2, true)}/order)`,
-      explanation: `Within your active city/group filters, hour ${String(best.h).padStart(2, '0')}:00 IST earns the highest contribution margin at ${formatINR(best.cmPo, 2, true)}/order (${formatNum(best.o)} orders). The lowest is ${String(worst.h).padStart(2, '0')}:00 IST at ${formatINR(worst.cmPo, 2, true)}/order (${formatNum(worst.o)} orders). Daytime hours (06–21 IST) benefit from ₹34 rider cost and ₹0 night store overhead.`,
-      filtersApplied: `${filters.city === 'all' ? 'All 4 cities' : filters.city} · Since launch (W9–W16) · ${filters.expGroup === 'all' ? 'All groups' : filters.expGroup}`,
-      sql: `SELECT order_hour, COUNT(*) AS orders, ROUND(AVG(cm), 2) AS cm_per_order\nFROM delivered_orders\nWHERE is_since_launch = 1\nGROUP BY order_hour\nORDER BY cm_per_order DESC;`,
+      explanation: `Within your active filters (${hourScope}), hour ${String(best.h).padStart(2, '0')}:00 IST earns the highest contribution margin at ${formatINR(best.cmPo, 2, true)}/order (${formatNum(best.o)} orders). The lowest is ${String(worst.h).padStart(2, '0')}:00 IST at ${formatINR(worst.cmPo, 2, true)}/order (${formatNum(worst.o)} orders). Daytime hours (06–21 IST) benefit from ₹34 rider cost and ₹0 night store overhead.`,
+      filtersApplied: hourScope,
+      sql: `SELECT order_hour,\n       COUNT(*) AS orders,\n       ROUND(AVG(net_revenue - rider_cost - packaging_cost), 2) AS var_cm_per_order\nFROM delivered_orders\nGROUP BY order_hour\nORDER BY var_cm_per_order DESC;\n-- Full night CM in hourly_cube subtracts store_nights.fixed_store_cost / night_orders`,
       inScope: true,
     };
   }
@@ -202,7 +214,7 @@ function answerQuestion(
     headline: `${formatNum(agg.orders)} orders · ${formatINR(agg.cmPerOrder, 2, true)} CM/order`,
     explanation: `For your currently filtered selection (${scopeLabel}), Zippto delivered ${formatNum(agg.orders)} orders totaling ${formatINR(agg.gmv, 0)} GMV (AOV ${formatINR(agg.aov, 2)}, refund rate ${formatPct(agg.refundRatePct, 2)}, on-time ${formatPct(agg.onTimePct, 2)}), generating ${formatINR(agg.cm, 0, true)} total contribution margin (${formatINR(agg.cmPerOrder, 2, true)}/order). Try one of the curated prompts for city losses, experiment lift, novelty decay, or forecast details.`,
     filtersApplied: scopeLabel,
-    sql: `SELECT COUNT(*) AS orders, ROUND(AVG(gmv), 2) AS aov, ROUND(AVG(cm), 2) AS cm_per_order\nFROM delivered_orders\n-- Applied: ${scopeLabel}`,
+    sql: `SELECT COUNT(*) AS orders,\n       ROUND(AVG(gmv), 2) AS aov,\n       ROUND(AVG(net_revenue - rider_cost - packaging_cost), 2) AS var_cm_per_order\nFROM delivered_orders\n-- Active UI slice: ${scopeLabel}\n-- Full night CM subtracts store_nights.fixed_store_cost / night_orders`,
     inScope: true,
   };
 }
@@ -229,9 +241,9 @@ export function AskDataPage({ data, filters, filteredRows }: AskDataPageProps) {
   return (
     <div className="space-y-6 max-w-4xl">
       <div>
-        <h2 className="text-lg font-semibold text-white">Ask the Data (Grounded Analytics Assistant)</h2>
+        <h2 className="text-lg font-semibold text-white">Ask the Data (Rule-Based Assistant)</h2>
         <p className="text-xs text-slate-400">
-          Answers strictly from the verified Zippto Night Owl analytical cube and statistical outputs · Displays applied filters and reproducible SQL · Never fabricates missing metrics
+          Deterministic keyword rules reading precomputed Zippto Night Owl JSON outputs (no Gemini or external LLM calls) · Displays active filters and SQLite reference SQL · Never fabricates missing metrics
         </p>
       </div>
 
