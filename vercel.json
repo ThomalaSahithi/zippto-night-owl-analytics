@@ -1,5 +1,5 @@
 {
-  "installCommand": "npm ci --workspace=false",
+  "installCommand": "npm ci",
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "framework": "vite",
